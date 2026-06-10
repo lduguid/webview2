@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebView2 SharedBuffer Demo</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="js/vendor/highcharts.js"></script>
+</head>
+<body>
+  <header class="header-row">
+    <h1>WebView2 Large Buffer Demo</h1>
+    <p class="header-subtitle">100k-row dataset via SharedBuffer columnar-v1 (grid slices + downsampled chart)</p>
+  </header>
+
+  <section class="toolbar">
+    <button id="btn-request">Request dataset (host object)</button>
+    <button id="btn-chart-mode" type="button" aria-pressed="false" title="Toggle chart between all 100k rows and the current grid buffer">
+      Chart: all data
+    </button>
+    <button id="btn-write">Write ping buffer (JS → host)</button>
+    <span id="status">Ready</span>
+  </section>
+
+  <div class="layout">
+    <section class="panel panel-chart">
+      <h2 id="chart-panel-title">Highcharts (all data)</h2>
+      <div class="chart-controls">
+        <div class="chart-playback-group">
+          <button id="btn-chart-play" type="button" aria-pressed="false" title="Auto-scroll the chart along the time axis">
+            Play
+          </button>
+          <label class="chart-speed-dial">
+            <span id="chart-playback-speed-label">Speed 1×</span>
+            <input type="range" id="chart-playback-speed" min="0" max="100" value="50"
+              title="Playback speed (0.5× to 16×)" />
+          </label>
+        </div>
+        <label class="chart-control">
+          <span id="chart-granularity-label">X window: full range</span>
+          <input type="range" id="chart-granularity" min="0" max="100" value="100" title="Left = 12 hours (max detail), right = full date range" />
+        </label>
+        <label class="chart-control" id="chart-pan-wrap">
+          <span id="chart-pan-label">X scroll</span>
+          <input type="range" id="chart-pan" min="0" max="100" value="0" disabled title="Scroll along the time axis when zoomed in" />
+        </label>
+      </div>
+      <div id="chart"></div>
+    </section>
+
+    <section class="panel panel-grid">
+      <div class="panel-header-row">
+        <h2>Virtual scroll grid</h2>
+        <div id="grid-meta"></div>
+      </div>
+      <div class="grid-shell">
+        <table id="grid-head" class="grid-table">
+          <colgroup>
+            <col class="col-index" />
+            <col class="col-ts" />
+            <col class="col-val" />
+            <col class="col-cat" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Timestamp</th>
+              <th>Value</th>
+              <th>Category</th>
+            </tr>
+          </thead>
+        </table>
+        <div id="grid-viewport">
+          <div id="grid-spacer"></div>
+          <table id="grid" class="grid-table">
+            <colgroup>
+              <col class="col-index" />
+              <col class="col-ts" />
+              <col class="col-val" />
+              <col class="col-cat" />
+            </colgroup>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="js/bridge.js"></script>
+</body>
+</html>
