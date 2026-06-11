@@ -11,6 +11,24 @@ function alignUp(value, alignment) {
   return Math.ceil(value / alignment) * alignment;
 }
 
+function decodeUtf8Column(buffer, start, byteLength, rowCount) {
+  const view = new DataView(buffer, start, byteLength);
+  const offsets = new Uint32Array(rowCount + 1);
+  for (let i = 0; i <= rowCount; i++) {
+    offsets[i] = view.getUint32(i * 4, true);
+  }
+  const bytesStart = start + (rowCount + 1) * 4;
+  const bytes = new Uint8Array(buffer, bytesStart, byteLength - (rowCount + 1) * 4);
+  const decoder = new TextDecoder();
+
+  return (rowIndex) => {
+    const a = offsets[rowIndex];
+    const b = offsets[rowIndex + 1];
+    if (a === b) return '';
+    return decoder.decode(bytes.subarray(a, b));
+  };
+}
+
 export function decodeColumnarBuffer(buffer) {
   const view = new DataView(buffer);
   const magic = view.getUint32(0, true);
@@ -43,26 +61,33 @@ export function decodeColumnarBuffer(buffer) {
   }
 
   const blobBase = alignUp(FIXED_HEADER_SIZE + directoryByteLength, COLUMN_BLOB_ALIGNMENT);
-  const decoded = { rowCount, columns, views: {} };
+  const decoded = { rowCount, columns, views: {}, accessors: {} };
   for (const col of columns) {
-    // C++ directory stores offsets relative to the column blob section.
     const start = blobBase + col.byteOffset;
     if (col.type === 'f64') {
       decoded.views[col.name] = new Float64Array(buffer, start, rowCount);
     } else if (col.type === 'i32') {
       decoded.views[col.name] = new Int32Array(buffer, start, rowCount);
     } else {
-      decoded.views[col.name] = new Uint8Array(buffer, start, col.byteLength);
+      decoded.accessors[col.name] = decodeUtf8Column(buffer, start, col.byteLength, rowCount);
     }
   }
   return decoded;
 }
 
-export function zipXY(timestamps, values) {
-  const n = Math.min(timestamps.length, values.length);
+export function zipXY(xValues, yValues) {
+  const n = Math.min(xValues.length, yValues.length);
   const out = new Array(n);
   for (let i = 0; i < n; i++) {
-    out[i] = [timestamps[i], values[i]];
+    out[i] = [xValues[i], yValues[i]];
   }
   return out;
+}
+
+export function readColumnValue(decoded, columnName, rowIndex) {
+  if (decoded.views[columnName] != null) {
+    return decoded.views[columnName][rowIndex];
+  }
+  const accessor = decoded.accessors[columnName];
+  return accessor ? accessor(rowIndex) : '';
 }

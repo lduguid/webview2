@@ -93,8 +93,7 @@ HRESULT HostBridge::Invoke(DISPID dispIdMember, REFIID, LCID, WORD wFlags, DISPP
             datasetId = VariantToString(pDispParams->rgvarg[0]);
         }
         if (m_channel) {
-            m_channel->PostGridSlice(datasetId, 0, DataChannel::kDefaultGridSliceRows);
-            m_channel->PostChartDataset(datasetId, 0, 0);
+            m_channel->LoadDemoDataset(100000);
         }
         setResult(L"{\"ack\":true,\"datasetId\":\"" + datasetId + L"\"}");
         return S_OK;

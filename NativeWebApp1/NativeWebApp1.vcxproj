@@ -24,6 +24,7 @@
     <ProjectGuid>{35a23323-c4ae-4cc2-9703-21c3d8dfa80a}</ProjectGuid>
     <RootNamespace>NativeWebApp1</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
@@ -68,17 +69,24 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <OpenXlsxRoot>$(ProjectDir)third_party\OpenXLSX</OpenXlsxRoot>
+    <OpenXlsxIncludeDirs>$(OpenXlsxRoot);$(OpenXlsxRoot)\OpenXLSX\headers;$(OpenXlsxRoot)\build\OpenXLSX;$(OpenXlsxRoot)\build\_deps\nowide_fetch-src\include</OpenXlsxIncludeDirs>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>OpenXLSXd.lib;miniz.lib;pugixml.lib;nowide.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -87,26 +95,32 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>OpenXLSX.lib;miniz.lib;pugixml.lib;nowide.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>OpenXLSXd.lib;miniz.lib;pugixml.lib;nowide.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -115,54 +129,78 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>OpenXLSX.lib;miniz.lib;pugixml.lib;nowide.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\Aggregate.cpp" />
     <ClCompile Include="src\AppWindow.cpp" />
     <ClCompile Include="src\ColumnarFormat.cpp" />
+    <ClCompile Include="src\ColumnTable.cpp" />
     <ClCompile Include="src\DataChannel.cpp" />
     <ClCompile Include="src\DatasetStore.cpp" />
+    <ClCompile Include="src\DelimitedImporter.cpp" />
     <ClCompile Include="src\Downsample.cpp" />
     <ClCompile Include="src\HostBridge.cpp" />
     <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\XlsxImporter.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\Aggregate.h" />
     <ClInclude Include="src\AppWindow.h" />
     <ClInclude Include="src\ColumnarFormat.h" />
+    <ClInclude Include="src\ColumnTable.h" />
     <ClInclude Include="src\DataChannel.h" />
+    <ClInclude Include="src\DatasetImporter.h" />
     <ClInclude Include="src\DatasetStore.h" />
+    <ClInclude Include="src\DelimitedImporter.h" />
     <ClInclude Include="src\Downsample.h" />
     <ClInclude Include="src\HostBridge.h" />
+    <ClInclude Include="src\XlsxImporter.h" />
   </ItemGroup>
   <ItemGroup>
+    <None Include=".gitignore" />
     <None Include="packages.config" />
+    <None Include="vcpkg.json" />
     <None Include="www\**\*.*" />
   </ItemGroup>
+  <Target Name="EnsureOpenXlsxBuilt" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <OpenXlsxLib Condition="'$(Configuration)'=='Debug'">$(OpenXlsxRoot)\build\output\Debug\OpenXLSXd.lib</OpenXlsxLib>
+      <OpenXlsxLib Condition="'$(Configuration)'!='Debug'">$(OpenXlsxRoot)\build\output\Release\OpenXLSX.lib</OpenXlsxLib>
+      <OpenXlsxCmakeConfig Condition="'$(Configuration)'=='Debug'">Debug</OpenXlsxCmakeConfig>
+      <OpenXlsxCmakeConfig Condition="'$(Configuration)'!='Debug'">Release</OpenXlsxCmakeConfig>
+    </PropertyGroup>
+    <Message Importance="high" Text="Checking OpenXLSX at $(OpenXlsxLib)" Condition="!Exists('$(OpenXlsxLib)')" />
+    <Exec Condition="!Exists('$(OpenXlsxRoot)\build\CMakeCache.txt')"
+          Command="cmake -S &quot;$(OpenXlsxRoot)&quot; -B &quot;$(OpenXlsxRoot)\build&quot; -DCMAKE_BUILD_TYPE=$(OpenXlsxCmakeConfig) -DBUILD_SHARED_LIBS=OFF -DOPENXLSX_BUILD_SAMPLES=OFF -DOPENXLSX_CREATE_DOCS=OFF -DOPENXLSX_BUILD_TESTS=OFF -DFETCH_DEPS_AUTO=ON &quot;-DCMAKE_POLICY_VERSION_MINIMUM=3.5&quot;" />
+    <Exec Condition="!Exists('$(OpenXlsxLib)')"
+          Command="cmake --build &quot;$(OpenXlsxRoot)\build&quot; --config $(OpenXlsxCmakeConfig) --target OpenXLSX -j 8" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="SyncWwwAssets" BeforeTargets="Build">
     <PropertyGroup>
       <WwwSourceDir>$(ProjectDir)www</WwwSourceDir>
       <WwwDestDir>$(OutDir)www\</WwwDestDir>
     </PropertyGroup>
-    <Error Condition="!Exists('$(WwwSourceDir)')"
-           Text="www source folder not found: $(WwwSourceDir)" />
+    <Error Condition="!Exists('$(WwwSourceDir)')" Text="www source folder not found: $(WwwSourceDir)" />
     <MakeDir Directories="$(OutDir)" Condition="!Exists('$(OutDir)')" />
     <RemoveDir Directories="$(WwwDestDir)" Condition="Exists('$(WwwDestDir)')" />
     <MakeDir Directories="$(WwwDestDir)" />
     <ItemGroup>
       <WwwAsset Include="$(WwwSourceDir)\**\*.*" />
     </ItemGroup>
-    <Copy SourceFiles="@(WwwAsset)"
-          DestinationFiles="@(WwwAsset->'$(WwwDestDir)%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="false" />
-    <Message Importance="high" Text="Synced @(WwwAsset->Count()) www asset(s) to $(WwwDestDir)" />
+    <Copy SourceFiles="@(WwwAsset)" DestinationFiles="@(WwwAsset->'$(WwwDestDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="false" />
+    <Message Importance="high" Text="Synced @(WwwAsset-&gt;Count()) www asset(s) to $(WwwDestDir)" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
     <Import Project="..\packages\Microsoft.Web.WebView2.1.0.3477-prerelease\build\native\Microsoft.Web.WebView2.targets" Condition="Exists('..\packages\Microsoft.Web.WebView2.1.0.3477-prerelease\build\native\Microsoft.Web.WebView2.targets')" />

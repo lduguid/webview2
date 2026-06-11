@@ -418,8 +418,11 @@ FodyWeavers.xsd
 # Local History for Visual Studio Code
 .history/
 
-# Built Visual Studio Code Extensions
-*.vsix
+# WebView2 runtime profile data (local dev)
+*.WebView2/
+
+# OpenXLSX vendored build output (sources live under third_party/OpenXLSX)
+NativeWebApp1/third_party/OpenXLSX/build/
 
 # Windows Installer files from build outputs
 *.cab

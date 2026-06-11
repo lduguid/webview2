@@ -19,6 +19,7 @@ enum class ColumnType : uint8_t {
 struct ColumnDescriptor {
     std::string name;
     ColumnType type = ColumnType::F64;
+    bool isDatetime = false;
     uint64_t byteOffset = 0;
     uint64_t byteLength = 0;
 };

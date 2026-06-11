@@ -10,12 +10,12 @@
 <body>
   <header class="header-row">
     <h1>WebView2 Large Buffer Demo</h1>
-    <p class="header-subtitle">100k-row dataset via SharedBuffer columnar-v1 (grid slices + downsampled chart)</p>
+    <p class="header-subtitle">Open a data file (XLSX, CSV, TSV) or request demo data to begin</p>
   </header>
 
   <section class="toolbar">
     <button id="btn-request">Request dataset (host object)</button>
-    <button id="btn-chart-mode" type="button" aria-pressed="false" title="Toggle chart between all 100k rows and the current grid buffer">
+    <button id="btn-chart-mode" type="button" aria-pressed="false" title="Toggle chart between all rows and the current grid buffer">
       Chart: all data
     </button>
     <button id="btn-write">Write ping buffer (JS → host)</button>
@@ -26,24 +26,52 @@
     <section class="panel panel-chart">
       <h2 id="chart-panel-title">Highcharts (all data)</h2>
       <div class="chart-controls">
-        <div class="chart-playback-group">
-          <button id="btn-chart-play" type="button" aria-pressed="false" title="Auto-scroll the chart along the time axis">
-            Play
-          </button>
-          <label class="chart-speed-dial">
-            <span id="chart-playback-speed-label">Speed 1×</span>
-            <input type="range" id="chart-playback-speed" min="0" max="100" value="50"
-              title="Playback speed (0.5× to 16×)" />
-          </label>
+        <button id="btn-chart-setup-toggle" type="button" class="chart-setup-toggle-btn" aria-pressed="false"
+          title="Choose category and value columns, chart type">
+          Chart setup
+        </button>
+        <div id="chart-setup-panel" class="chart-setup-panel is-collapsed">
+          <div class="chart-mode-toggle" role="group" aria-label="Chart data mode">
+            <button id="btn-chart-mode-raw" type="button" class="chart-mode-btn is-active" aria-pressed="true"
+              title="Plot the source rows directly">Raw rows</button>
+            <button id="btn-chart-mode-summary" type="button" class="chart-mode-btn" aria-pressed="false"
+              title="Group rows by a category and aggregate values (computed on the host)">Summarize</button>
+            <button id="btn-chart-mode-components" type="button" class="chart-mode-btn" aria-pressed="false"
+              title="Plot time-series components (trend, seasonal, residual) from wide or long layout">Components</button>
+          </div>
+          <div class="chart-setup-row">
+            <label class="chart-setup-field" id="chart-category-field">
+              <span id="chart-category-label">Category (X)</span>
+              <select id="chart-category-col" title="Text, date, or ordered column for the horizontal axis"></select>
+            </label>
+            <label class="chart-setup-field is-hidden" id="chart-index-field">
+              <span>Index (X)</span>
+              <select id="chart-index-col" title="Time index column, or row number when blank"></select>
+            </label>
+            <label class="chart-setup-field is-hidden" id="chart-transpose-field">
+              <span class="chart-checkbox-label">
+                <input id="chart-transpose-headers" type="checkbox" checked />
+                Column headers as series (wide layout)
+              </span>
+            </label>
+            <label class="chart-setup-field is-hidden" id="chart-splitby-field">
+              <span>Split by (optional)</span>
+              <select id="chart-splitby-col" title="Second category column — one chart series per value (e.g. Gender)"></select>
+            </label>
+            <label class="chart-setup-field">
+              <span>Chart type</span>
+              <select id="chart-type-select" title="Pick a chart style suited to your data"></select>
+            </label>
+            <button id="btn-chart-apply" type="button" class="chart-apply-btn" title="Apply column selection and refresh chart">
+              Apply
+            </button>
+          </div>
+          <fieldset class="chart-value-fieldset">
+            <legend id="chart-value-legend">Values (Y) — select one or more numeric columns</legend>
+            <div id="chart-value-cols" class="chart-value-cols"></div>
+          </fieldset>
+          <p id="chart-setup-hint" class="chart-setup-hint"></p>
         </div>
-        <label class="chart-control">
-          <span id="chart-granularity-label">X window: full range</span>
-          <input type="range" id="chart-granularity" min="0" max="100" value="100" title="Left = 12 hours (max detail), right = full date range" />
-        </label>
-        <label class="chart-control" id="chart-pan-wrap">
-          <span id="chart-pan-label">X scroll</span>
-          <input type="range" id="chart-pan" min="0" max="100" value="0" disabled title="Scroll along the time axis when zoomed in" />
-        </label>
       </div>
       <div id="chart"></div>
     </section>
@@ -51,39 +79,44 @@
     <section class="panel panel-grid">
       <div class="panel-header-row">
         <h2>Virtual scroll grid</h2>
-        <div id="grid-meta"></div>
+        <div class="panel-header-actions">
+          <div id="grid-meta"></div>
+          <button id="btn-grid-toggle" type="button" class="grid-toggle-btn" aria-pressed="false"
+            title="Hide the grid to give the chart more space">
+            Hide grid
+          </button>
+        </div>
       </div>
       <div class="grid-shell">
-        <table id="grid-head" class="grid-table">
-          <colgroup>
-            <col class="col-index" />
-            <col class="col-ts" />
-            <col class="col-val" />
-            <col class="col-cat" />
-          </colgroup>
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Timestamp</th>
-              <th>Value</th>
-              <th>Category</th>
-            </tr>
-          </thead>
-        </table>
+        <div id="grid-head-wrap" class="grid-head-wrap">
+          <table id="grid-head" class="grid-table">
+            <colgroup></colgroup>
+            <thead>
+              <tr></tr>
+            </thead>
+          </table>
+        </div>
         <div id="grid-viewport">
           <div id="grid-spacer"></div>
           <table id="grid" class="grid-table">
-            <colgroup>
-              <col class="col-index" />
-              <col class="col-ts" />
-              <col class="col-val" />
-              <col class="col-cat" />
-            </colgroup>
+            <colgroup></colgroup>
             <tbody></tbody>
           </table>
         </div>
       </div>
     </section>
+  </div>
+
+  <div id="sheet-picker" class="sheet-picker hidden" hidden aria-hidden="true">
+    <div class="sheet-picker-dialog" role="dialog" aria-labelledby="sheet-picker-title">
+      <h2 id="sheet-picker-title">Select worksheet</h2>
+      <p id="sheet-picker-file" class="sheet-picker-file"></p>
+      <ul id="sheet-picker-list" class="sheet-picker-list"></ul>
+      <div class="sheet-picker-actions">
+        <button id="sheet-picker-import" type="button">Import sheet</button>
+        <button id="sheet-picker-cancel" type="button" class="sheet-picker-cancel">Cancel</button>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="js/bridge.js"></script>

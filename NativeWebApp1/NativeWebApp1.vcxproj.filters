@@ -27,10 +27,22 @@
     <ClCompile Include="src\DatasetStore.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\DelimitedImporter.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\Downsample.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\ColumnTable.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\HostBridge.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\XlsxImporter.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Aggregate.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
@@ -47,14 +59,28 @@
     <ClInclude Include="src\DatasetStore.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\DelimitedImporter.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\Downsample.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\HostBridge.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\ColumnTable.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\DatasetImporter.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\XlsxImporter.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Aggregate.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
-  <ItemGroup>
     <None Include="packages.config" />
     <None Include="www\**\*.*">
       <Filter>web</Filter>

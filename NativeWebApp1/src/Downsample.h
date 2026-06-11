@@ -7,6 +7,7 @@
 struct DownsampleResult {
     std::vector<double> timestamps;
     std::vector<double> values;
+    std::vector<uint32_t> rowIndices;
 };
 
 // Min-max bucket downsample for chart transfer (target ~ pixel width buckets).

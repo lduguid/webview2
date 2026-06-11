@@ -2,16 +2,33 @@
 
 #include "ColumnarFormat.h"
 #include "DatasetStore.h"
+#include "Aggregate.h"
 
 #include <WebView2.h>
 #include <wrl/client.h>
 
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
+
+struct ChartRequest {
+    std::string mode = "raw"; // "raw", "summary", or "components"
+    std::string categoryColumn;
+    std::vector<std::string> valueColumns;
+    std::string chartType = "line";
+    bool hasConfig = false;
+
+    // Summary mode only.
+    std::string groupBy;
+    std::string splitBy;                // optional second category
+    std::vector<std::string> aggFuncs;  // parallel to valueColumns ("sum"/"avg"/...)
+
+    // Components mode (time-series decomposition / trend panels).
+    std::string indexColumn;     // empty = row index on X
+    bool transposeHeaders = true; // wide layout: column headers become series names
+};
 
 class DataChannel {
 public:
@@ -26,8 +43,16 @@ public:
     void Initialize(Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment,
                     Microsoft::WRL::ComPtr<ICoreWebView2> webview, DatasetStore* dataset);
 
-    void PostChartDataset(const std::wstring& datasetId, size_t offset = 0, size_t count = 0);
-    void PostGridSlice(const std::wstring& datasetId, size_t offset, size_t count);
+    void PostDatasetInfo(const std::wstring& datasetId);
+    void PublishDataset(const std::wstring& datasetId);
+    void LoadDemoDataset(size_t rowCount = 100000);
+    void PostChartDataset(const std::wstring& datasetId, size_t offset = 0, size_t count = 0,
+                          const ChartRequest& chart = ChartRequest{});
+    void PostSummaryChart(const std::wstring& datasetId, const ChartRequest& chart);
+    void PostComponentsChart(const std::wstring& datasetId, size_t offset, size_t count,
+                             const ChartRequest& chart);
+    void PostGridSlice(const std::wstring& datasetId, size_t offset, size_t count,
+                       const GridRowFilter* filter = nullptr);
     void PostWriteBuffers();
 
     void OnWebMessage(const std::wstring& json);
@@ -49,7 +74,26 @@ private:
     std::wstring BuildDatasetReadyJson(const std::wstring& datasetId, const std::wstring& purpose,
                                        uint64_t rowCount, uint64_t sequence, size_t byteLength,
                                        size_t sliceOffset, size_t sliceCount,
-                                       const std::vector<ColumnDescriptor>& columns);
+                                       const std::vector<ColumnDescriptor>& columns,
+                                       const std::wstring& chartXColumn = L"",
+                                       const std::vector<std::wstring>& chartYColumns = {},
+                                       const std::wstring& chartXSemantic = L"",
+                                       const std::wstring& chartType = L"line",
+                                       const std::vector<uint32_t>& chartPointRows = {},
+                                       const std::vector<std::wstring>& pointCategories = {},
+                                       bool summary = false,
+                                       const std::wstring& aggLabel = L"",
+                                       const std::wstring& chartGroupByColumn = L"",
+                                       const std::wstring& chartSplitByColumn = L"",
+                                       bool gridFilterActive = false,
+                                       size_t filteredTotal = 0,
+                                       const std::wstring& filterGroupBy = L"",
+                                       const std::wstring& filterGroupValue = L"",
+                                       const std::wstring& filterSplitBy = L"",
+                                       const std::wstring& filterSplitValue = L"",
+                                       const std::vector<uint32_t>& sourceRowIndices = {});
+
+    std::wstring BuildDatasetInfoJson(const std::wstring& datasetId) const;
 
     DatasetStore* m_dataset = nullptr;
     PostMessageFn m_postMessage;
@@ -63,4 +107,11 @@ private:
     PooledBuffer m_pingBuffer;
     PooledBuffer m_pongBuffer;
     bool m_pingPongAllocated = false;
+
+    GridRowFilter m_cachedGridFilter{};
+    std::vector<size_t> m_filteredRowIndices;
+    bool m_gridFilterActive = false;
+
+    void InvalidateGridFilterCache();
+    const std::vector<size_t>& EnsureFilteredRowIndices(const ColumnTable& table, const GridRowFilter& filter);
 };
