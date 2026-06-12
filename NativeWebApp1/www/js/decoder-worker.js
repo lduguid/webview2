@@ -45,12 +45,15 @@ self.onmessage = (event) => {
         },
       };
     } else {
+      const columns = decoded.columns?.length
+        ? decoded.columns.filter((col) => col?.name)
+        : (meta.columns ?? []).filter((col) => col?.name);
       payload = {
         kind: 'grid',
         rowCount: decoded.rowCount,
         sliceOffset: meta.slice?.offset ?? 0,
-        columns: meta.columns ?? decoded.columns,
-        rows: buildGridRows(decoded, decoded.columns),
+        columns,
+        rows: buildGridRows(decoded, columns),
         filteredTotal: meta.filteredTotal ?? null,
         filter: meta.filter ?? null,
         sourceRowIndices: Array.isArray(meta.sourceRowIndices) ? meta.sourceRowIndices : null,
@@ -72,10 +75,11 @@ function readColumnSeries(decoded, name) {
 }
 
 function buildGridRows(decoded, columns) {
+  const safeColumns = (columns ?? []).filter((col) => col?.name);
   const n = decoded.rowCount;
   const rows = new Array(n);
   for (let i = 0; i < n; i++) {
-    const cells = columns.map((col) => readColumnValue(decoded, col.name, i));
+    const cells = safeColumns.map((col) => readColumnValue(decoded, col.name, i));
     rows[i] = { cells };
   }
   return rows;

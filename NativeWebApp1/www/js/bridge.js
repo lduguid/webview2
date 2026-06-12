@@ -4,6 +4,7 @@ const GRID_SLICE_ROWS = 5000;
 let totalRows = 0;
 let datasetTotalRows = 0;
 let datasetColumns = [];
+let chartDatasetColumns = [];
 const ROW_HEIGHT = 29;
 const ROW_OVERSCAN = 10;
 const INDEX_COL_WIDTH = 72;
@@ -50,6 +51,52 @@ let chartDrillContext = {
 };
 
 let gridFilter = null; // { groupBy, groupValue, splitBy?, splitValue?, filteredTotal? }
+
+let activeDatasetId = '';
+let activeOverlayId = '';
+let projectTables = [];
+let projectRelationships = [];
+let gridSourceRowIds = [];
+let explorerExpandedTables = new Set();
+let dataMapViewActive = false;
+let overlayInspectorViewActive = false;
+let pendingOpenJoinRelId = '';
+let editingLinkRelationshipId = '';
+let appLogFilePath = '';
+
+function columnsForChart() {
+  return chartDatasetColumns.length ? chartDatasetColumns : datasetColumns;
+}
+let pendingImportResult = null;
+let linkJoinProposals = null;
+let linkProposalPrefix = 'link';
+
+function getDatasetId() {
+  return activeDatasetId || 'sales-demo';
+}
+
+function defaultOverlayForTable(tableId) {
+  const table = projectTables.find((t) => t.id === tableId);
+  if (!table?.overlays?.length) {
+    return '';
+  }
+  const preferred = table.overlays.find((o) => o.isDefault) ?? table.overlays[0];
+  return preferred?.id ?? '';
+}
+
+function getOverlayId() {
+  return activeOverlayId || '';
+}
+
+function getGridOverlayId() {
+  const table = getTableById(getDatasetId());
+  const active = getOverlayId();
+  const overlay = table?.overlays?.find((o) => o.id === active);
+  if (overlay?.context === 'chart') {
+    return defaultOverlayForTable(getDatasetId());
+  }
+  return active || defaultOverlayForTable(getDatasetId());
+}
 
 const SERIES_COLORS = ['#4da3ff', '#8fd17a', '#f0a050', '#c678dd', '#56b6c2'];
 const CHART_TYPE_OPTIONS = [
@@ -119,7 +166,7 @@ function isSplitEligible(col) {
 }
 
 function looksLikeDecomposition(columns) {
-  const names = columns.map((c) => c.name.toLowerCase());
+  const names = columns.filter((c) => c?.name).map((c) => c.name.toLowerCase());
   const hintHits = DECOMP_COMPONENT_HINTS.filter((h) => names.includes(h)).length;
   if (hintHits >= 2) {
     return true;
@@ -130,9 +177,10 @@ function looksLikeDecomposition(columns) {
 }
 
 function inferComponentsChartConfig(columns) {
-  const valueCandidates = columns.filter(isValueColumn);
-  const indexColumn = columns.find((c) => c.name.toLowerCase() === 'ds')?.name
-    ?? columns.find((c) => c.semantic === 'datetime')?.name
+  const safeColumns = Array.isArray(columns) ? columns.filter((c) => c?.name) : [];
+  const valueCandidates = safeColumns.filter(isValueColumn);
+  const indexColumn = safeColumns.find((c) => c.name.toLowerCase() === 'ds')?.name
+    ?? safeColumns.find((c) => c.semantic === 'datetime')?.name
     ?? null;
 
   return {
@@ -148,12 +196,13 @@ function inferComponentsChartConfig(columns) {
 }
 
 function inferDefaultChartConfig(columns) {
-  if (looksLikeDecomposition(columns)) {
-    return inferComponentsChartConfig(columns);
+  const safeColumns = Array.isArray(columns) ? columns.filter((c) => c?.name) : [];
+  if (looksLikeDecomposition(safeColumns)) {
+    return inferComponentsChartConfig(safeColumns);
   }
 
-  const categoryCandidates = columns.filter(isCategoryEligible);
-  const valueCandidates = columns.filter(isValueColumn);
+  const categoryCandidates = safeColumns.filter(isCategoryEligible);
+  const valueCandidates = safeColumns.filter(isValueColumn);
 
   let categoryColumn = categoryCandidates.find((c) => c.semantic === 'datetime')?.name
     ?? categoryCandidates.find((c) => c.type === 'utf8')?.name
@@ -173,7 +222,7 @@ function inferDefaultChartConfig(columns) {
     valueColumns = [];
   }
 
-  const catCol = columns.find((c) => c.name === categoryColumn);
+  const catCol = safeColumns.find((c) => c.name === categoryColumn);
   let chartType = 'line';
   if (catCol?.type === 'utf8') {
     chartType = 'column';
@@ -190,7 +239,7 @@ function inferDefaultChartConfig(columns) {
 }
 
 function chartTypesForCategoryColumn(name) {
-  const col = datasetColumns.find((c) => c.name === name);
+  const col = columnsForChart().find((c) => c.name === name);
   const kind = categoryColumnKind(col);
   return CHART_TYPE_OPTIONS.filter((opt) => {
     if (kind === 'category') return opt.category;
@@ -215,6 +264,7 @@ function chartTypesForCurrentConfig() {
 }
 
 function validateRawChartConfig() {
+  const columns = columnsForChart();
   if (!chartConfig.categoryColumn) {
     return { ok: false, message: 'Select a category (X) column.' };
   }
@@ -222,7 +272,7 @@ function validateRawChartConfig() {
     return { ok: false, message: 'Select at least one numeric value column.' };
   }
 
-  const catCol = datasetColumns.find((c) => c.name === chartConfig.categoryColumn);
+  const catCol = columns.find((c) => c.name === chartConfig.categoryColumn);
   if (!catCol) {
     return { ok: false, message: 'Category column not found in dataset.' };
   }
@@ -234,7 +284,7 @@ function validateRawChartConfig() {
     if (name === chartConfig.categoryColumn) {
       return { ok: false, message: 'Value columns must differ from the category column.' };
     }
-    const col = datasetColumns.find((c) => c.name === name);
+    const col = columns.find((c) => c.name === name);
     if (!col || !isValueColumn(col)) {
       return { ok: false, message: `"${name}" is not a numeric column.` };
     }
@@ -252,6 +302,7 @@ function aggFuncLabel(id) {
 }
 
 function validateSummaryChartConfig() {
+  const columns = columnsForChart();
   if (!chartConfig.categoryColumn) {
     return { ok: false, message: 'Select a group-by column.' };
   }
@@ -265,7 +316,7 @@ function validateSummaryChartConfig() {
     return { ok: false, message: 'With a split-by column, select exactly one value column.' };
   }
   for (const name of chartConfig.valueColumns) {
-    const col = datasetColumns.find((c) => c.name === name);
+    const col = columns.find((c) => c.name === name);
     if (!col || !isValueColumn(col)) {
       return { ok: false, message: `"${name}" is not a numeric column.` };
     }
@@ -283,12 +334,13 @@ function validateSummaryChartConfig() {
 }
 
 function validateComponentsChartConfig() {
+  const columns = columnsForChart();
   if (chartConfig.transposeHeaders) {
     if (!chartConfig.valueColumns.length) {
       return { ok: false, message: 'Select at least one component column (wide layout).' };
     }
     for (const name of chartConfig.valueColumns) {
-      const col = datasetColumns.find((c) => c.name === name);
+      const col = columns.find((c) => c.name === name);
       if (!col || !isValueColumn(col)) {
         return { ok: false, message: `"${name}" is not a numeric column.` };
       }
@@ -303,11 +355,11 @@ function validateComponentsChartConfig() {
     if (chartConfig.valueColumns.length !== 1) {
       return { ok: false, message: 'Long layout: select exactly one value column.' };
     }
-    const catCol = datasetColumns.find((c) => c.name === chartConfig.categoryColumn);
+    const catCol = columns.find((c) => c.name === chartConfig.categoryColumn);
     if (!catCol || catCol.type !== 'utf8') {
       return { ok: false, message: 'Component column must be text.' };
     }
-    const valCol = datasetColumns.find((c) => c.name === chartConfig.valueColumns[0]);
+    const valCol = columns.find((c) => c.name === chartConfig.valueColumns[0]);
     if (!valCol || !isValueColumn(valCol)) {
       return { ok: false, message: 'Value column must be numeric.' };
     }
@@ -416,6 +468,7 @@ function updateChartSetupModeUi() {
 }
 
 function populateChartSetupUi() {
+  const columns = columnsForChart().filter((col) => col?.name);
   const categorySelect = document.getElementById('chart-category-col');
   const indexSelect = document.getElementById('chart-index-col');
   const splitSelect = document.getElementById('chart-splitby-col');
@@ -430,7 +483,7 @@ function populateChartSetupUi() {
   emptyOpt.textContent = '— choose column —';
   categorySelect.appendChild(emptyOpt);
 
-  for (const col of datasetColumns.filter(isCategoryEligible)) {
+  for (const col of columns.filter(isCategoryEligible)) {
     const opt = document.createElement('option');
     opt.value = col.name;
     const kind = col.type === 'utf8' ? 'text' : col.semantic === 'datetime' ? 'date' : 'numeric';
@@ -438,7 +491,7 @@ function populateChartSetupUi() {
     categorySelect.appendChild(opt);
   }
 
-  if (chartConfig.categoryColumn && datasetColumns.some((c) => c.name === chartConfig.categoryColumn)) {
+  if (chartConfig.categoryColumn && columns.some((c) => c.name === chartConfig.categoryColumn)) {
     categorySelect.value = chartConfig.categoryColumn;
   } else if (categorySelect.options.length > 1 && chartConfig.mode !== 'components') {
     categorySelect.selectedIndex = 1;
@@ -451,7 +504,7 @@ function populateChartSetupUi() {
     rowOpt.value = '';
     rowOpt.textContent = 'Row index';
     indexSelect.appendChild(rowOpt);
-    for (const col of datasetColumns.filter((c) => isValueColumn(c) || c.semantic === 'datetime')) {
+    for (const col of columns.filter((c) => isValueColumn(c) || c.semantic === 'datetime')) {
       const opt = document.createElement('option');
       opt.value = col.name;
       const kind = col.semantic === 'datetime' ? 'date' : 'numeric';
@@ -459,7 +512,7 @@ function populateChartSetupUi() {
       indexSelect.appendChild(opt);
     }
     indexSelect.value = chartConfig.indexColumn
-      && datasetColumns.some((c) => c.name === chartConfig.indexColumn)
+      && columns.some((c) => c.name === chartConfig.indexColumn)
       ? chartConfig.indexColumn
       : '';
     chartConfig.indexColumn = indexSelect.value || null;
@@ -475,14 +528,14 @@ function populateChartSetupUi() {
     noneOpt.value = '';
     noneOpt.textContent = 'None';
     splitSelect.appendChild(noneOpt);
-    for (const col of datasetColumns.filter(isSplitEligible)) {
+    for (const col of columns.filter(isSplitEligible)) {
       const opt = document.createElement('option');
       opt.value = col.name;
       opt.textContent = col.name;
       splitSelect.appendChild(opt);
     }
     splitSelect.value =
-      chartConfig.splitBy && datasetColumns.some((c) => c.name === chartConfig.splitBy)
+      chartConfig.splitBy && columns.some((c) => c.name === chartConfig.splitBy)
         ? chartConfig.splitBy
         : '';
     chartConfig.splitBy = splitSelect.value || null;
@@ -491,7 +544,7 @@ function populateChartSetupUi() {
   valueContainer.replaceChildren();
   const isComponents = chartConfig.mode === 'components';
   const longComponents = isComponents && !chartConfig.transposeHeaders;
-  for (const col of datasetColumns.filter(isValueColumn)) {
+  for (const col of columns.filter(isValueColumn)) {
     if (isComponents && chartConfig.transposeHeaders && col.name === chartConfig.indexColumn) {
       continue;
     }
@@ -642,7 +695,7 @@ function setupChartSetupControls() {
     if (chartConfig.transposeHeaders) {
       chartConfig.categoryColumn = null;
       if (!chartConfig.valueColumns.length) {
-        chartConfig.valueColumns = datasetColumns.filter(isValueColumn).map((c) => c.name);
+        chartConfig.valueColumns = columnsForChart().filter(isValueColumn).map((c) => c.name);
       }
     } else {
       chartConfig.valueColumns = chartConfig.valueColumns.slice(0, 1);
@@ -684,46 +737,82 @@ worker.onmessage = (event) => {
   pendingWorker.delete(requestId);
   if (!pending) return;
 
-  if (!ok) {
-    setStatus(`Decode error: ${error}`);
-    releaseIfNeeded(pending.buffer);
-    return;
-  }
-
-  if (purpose === 'chart') {
-    if (sequence != null && sequence < lastChartSequence) {
-      setStatus(`Ignored stale chart seq=${sequence}`);
-      releaseIfNeeded(pending.buffer);
+  try {
+    if (!ok) {
+      setStatus(`Decode error: ${error}`);
       return;
     }
-    if (sequence != null) lastChartSequence = sequence;
-    renderChart(payload.series, pending.meta?.slice, payload.chartMeta ?? pending.meta?.chart);
-  } else {
-    onGridSliceLoaded(payload);
-  }
 
-  postControl({ op: 'consumed', sequence, purpose, sliceOffset: payload.sliceOffset ?? -1 });
-  releaseIfNeeded(pending.buffer);
-  pending.resolve(payload);
+    if (purpose === 'chart') {
+      if (sequence != null && sequence < lastChartSequence) {
+        setStatus(`Ignored stale chart seq=${sequence}`);
+        return;
+      }
+      if (sequence != null) lastChartSequence = sequence;
+      renderChart(payload.series, pending.meta?.slice, payload.chartMeta ?? pending.meta?.chart);
+    } else {
+      onGridSliceLoaded(payload, pending.meta);
+    }
+
+    postControl({ op: 'consumed', sequence, purpose, sliceOffset: payload.sliceOffset ?? -1 });
+    pending.resolve(payload);
+  } catch (err) {
+    logToHost('error', 'WorkerMain', String(err));
+    setStatus(String(err));
+    pending.reject(err);
+  } finally {
+    releaseIfNeeded(pending.buffer);
+  }
 };
 
 function releaseIfNeeded(buffer) {
-  if (buffer && window.chrome?.webview?.releaseBuffer) {
-    window.chrome.webview.releaseBuffer(buffer);
+  if (!buffer || !window.chrome?.webview?.releaseBuffer) {
+    return;
   }
-}
-
-function postControl(obj) {
-  window.chrome?.webview?.postMessage(obj);
+  try {
+    window.chrome.webview.releaseBuffer(buffer);
+  } catch (err) {
+    logToHost('warn', 'Buffer', String(err));
+  }
 }
 
 function decodeInWorker(buffer, meta) {
   const requestId = ++workerRequestId;
   const purpose = meta.purpose ?? 'grid';
+  // Keep the host-owned buffer on the main thread; transfer a copy to the worker.
+  const workerBuffer = buffer.slice(0);
   return new Promise((resolve, reject) => {
     pendingWorker.set(requestId, { resolve, reject, buffer, meta });
-    worker.postMessage({ type: 'decode', buffer, meta, requestId, purpose }, [buffer]);
+    worker.postMessage({ type: 'decode', buffer: workerBuffer, meta, requestId, purpose }, [workerBuffer]);
+  }).catch((err) => {
+    logToHost('error', 'Decoder', String(err));
+    throw err;
   });
+}
+
+function logToHost(level, context, message) {
+  const text = String(message ?? '');
+  if (window.chrome?.webview?.postMessage) {
+    window.chrome.webview.postMessage(JSON.stringify({ op: 'appLog', level, context, message: text }));
+    return;
+  }
+  const prefix = `[${context}] ${text}`;
+  if (level === 'warn') {
+    console.warn(prefix);
+  } else if (level === 'info') {
+    console.info(prefix);
+  } else {
+    console.error(prefix);
+  }
+}
+
+function postControl(obj) {
+  if (!window.chrome?.webview?.postMessage) {
+    logToHost('error', 'Bridge', 'WebView message bridge unavailable');
+    setStatus('WebView message bridge unavailable');
+    return;
+  }
+  window.chrome.webview.postMessage(JSON.stringify(obj));
 }
 
 function setStatus(text) {
@@ -863,7 +952,7 @@ function columnCellClass(column) {
 }
 
 function headerBasedWidth(column) {
-  const nameLen = column.name?.length ?? 4;
+  const nameLen = column?.name?.length ?? 4;
   return Math.min(
     MAX_COL_WIDTH,
     Math.max(MIN_COL_WIDTH, Math.ceil(nameLen * CHAR_PX) + HEADER_COL_PADDING),
@@ -871,6 +960,9 @@ function headerBasedWidth(column) {
 }
 
 function defaultWidthForColumn(column) {
+  if (!column) {
+    return MIN_COL_WIDTH;
+  }
   const kind = columnCellClass(column);
   if (kind === 'col-text') {
     return headerBasedWidth(column);
@@ -887,6 +979,9 @@ function initializeColumnWidths() {
 }
 
 function defaultWidthForColumnIndex(colIndex) {
+  if (colIndex < 0 || colIndex >= datasetColumns.length) {
+    return MIN_COL_WIDTH;
+  }
   return columnDefaultWidths[colIndex] ?? defaultWidthForColumn(datasetColumns[colIndex]);
 }
 
@@ -904,6 +999,9 @@ function toggleColumnHeaderWidth(colIndex) {
 function updateColumnHeaderExpandState() {
   document.querySelectorAll('#grid-head th[data-col-index]').forEach((th) => {
     const colIndex = Number(th.dataset.colIndex);
+    if (!Number.isFinite(colIndex) || colIndex < 0 || colIndex >= datasetColumns.length) {
+      return;
+    }
     const defaultWidth = defaultWidthForColumnIndex(colIndex);
     const current = columnWidths[colIndex] ?? defaultWidth;
     th.classList.toggle('col-header-expanded', current >= MAX_COL_WIDTH);
@@ -913,6 +1011,7 @@ function updateColumnHeaderExpandState() {
 function getGridColumnWidths() {
   if (columnWidths.length !== datasetColumns.length) {
     columnWidths = datasetColumns.map((col) => defaultWidthForColumn(col));
+    columnDefaultWidths = columnWidths.slice();
   }
   return [INDEX_COL_WIDTH, ...columnWidths];
 }
@@ -939,10 +1038,8 @@ function applyGridTableWidths() {
 }
 
 function buildGridHeader() {
-  applyGridTableWidths();
-
   const headHtml = `<th class="col-index">#</th>${
-    datasetColumns.map((column, colIndex) =>
+    datasetColumns.filter((column) => column?.name).map((column, colIndex) =>
       `<th class="${columnCellClass(column)}" data-col-index="${colIndex}"` +
       ` title="Double-click to expand or restore column width">` +
       `<span class="col-header-label">${escapeHtml(column.name)}</span>` +
@@ -953,7 +1050,8 @@ function buildGridHeader() {
   if (headRow) {
     headRow.innerHTML = headHtml;
   }
-  updateColumnHeaderExpandState();
+
+  applyGridTableWidths();
 }
 
 function setupColumnResizeHandlers() {
@@ -1042,12 +1140,1029 @@ function syncGridHeadScroll() {
   }
 }
 
+function columnsSchemaKey(columns) {
+  return columns
+    .filter((col) => col?.name)
+    .map((col) => `${col.name}:${col.type ?? 'utf8'}:${col.semantic ?? ''}`)
+    .join('|');
+}
+
+function applyDatasetColumns(columns, { rebuildChart = true, force = false } = {}) {
+  if (!Array.isArray(columns)) {
+    return false;
+  }
+  const nextColumns = columns
+    .filter((col) => col?.name)
+    .map((col) => ({
+      name: col.name,
+      type: col.type ?? 'utf8',
+      semantic: col.semantic,
+    }));
+  const changed = force || columnsSchemaKey(nextColumns) !== columnsSchemaKey(datasetColumns);
+  datasetColumns = nextColumns;
+  if (!changed) {
+    return false;
+  }
+  initializeColumnWidths();
+  buildGridHeader();
+  renderOverlayInspector();
+  if (rebuildChart) {
+    chartConfig = inferDefaultChartConfig(datasetColumns);
+    populateChartSetupUi();
+    if (totalRows > 0 && validateChartConfig().ok) {
+      refreshChartForMode();
+    }
+  }
+  return true;
+}
+
+function renderOverlayInspector() {
+  const caption = document.getElementById('overlay-inspector-caption');
+  const empty = document.getElementById('overlay-inspector-empty');
+  const tableEl = document.getElementById('overlay-inspector-table');
+  const actions = document.getElementById('overlay-inspector-actions');
+  const tbody = tableEl?.querySelector('tbody');
+  if (!caption || !empty || !tableEl || !tbody) {
+    return;
+  }
+
+  const table = getTableById(activeDatasetId);
+  const overlay = table?.overlays?.find((o) => o.id === activeOverlayId)
+    ?? table?.overlays?.find((o) => o.isDefault)
+    ?? table?.overlays?.[0];
+  const columns = overlay?.columns ?? [];
+
+  if (!table || !overlay || !columns.length) {
+    caption.textContent = '';
+    empty.classList.remove('hidden');
+    tableEl.classList.add('hidden');
+    actions?.classList.add('hidden');
+    tbody.replaceChildren();
+    return;
+  }
+
+  caption.textContent =
+    `${table.displayName || table.id} · ${overlay?.name ?? overlay?.id ?? 'overlay'} (${overlay?.context ?? 'default'}) — ${columns.length} mapped columns`;
+  empty.classList.add('hidden');
+  tableEl.classList.remove('hidden');
+  actions?.classList.remove('hidden');
+  tbody.replaceChildren();
+
+  for (const col of columns) {
+    const tr = document.createElement('tr');
+    tr.dataset.physical = col.physical;
+    tr.dataset.logical = col.logical;
+
+    const typeValue = col.type ?? 'utf8';
+    const isDatetime = col.isDatetime === true;
+
+    tr.innerHTML =
+      `<td><code>${escapeHtml(col.physical)}</code></td>` +
+      `<td class="col-arrow">→</td>` +
+      `<td>${escapeHtml(col.logical)}</td>` +
+      `<td><select class="overlay-inspector-type" aria-label="Type for ${escapeHtml(col.logical)}">` +
+      `<option value="utf8"${typeValue === 'utf8' ? ' selected' : ''}>Text</option>` +
+      `<option value="f64"${typeValue === 'f64' ? ' selected' : ''}>Number</option>` +
+      `<option value="i32"${typeValue === 'i32' ? ' selected' : ''}>Integer</option>` +
+      `</select></td>` +
+      `<td><input type="checkbox" class="overlay-inspector-datetime" ` +
+      `${isDatetime ? 'checked' : ''} ${typeValue !== 'f64' ? 'disabled' : ''} /></td>`;
+
+    const typeSelect = tr.querySelector('.overlay-inspector-type');
+    const datetimeCheck = tr.querySelector('.overlay-inspector-datetime');
+    typeSelect?.addEventListener('change', () => {
+      if (datetimeCheck) {
+        datetimeCheck.disabled = typeSelect.value !== 'f64';
+        if (datetimeCheck.disabled) {
+          datetimeCheck.checked = false;
+        }
+      }
+    });
+    tbody.appendChild(tr);
+  }
+}
+
+function readOverlayInspectorEdits() {
+  const tbody = document.querySelector('#overlay-inspector-table tbody');
+  if (!tbody) {
+    return { columns: [], types: [], semantics: [] };
+  }
+
+  const columns = [];
+  const types = [];
+  const semantics = [];
+  for (const tr of tbody.querySelectorAll('tr')) {
+    const column = tr.dataset.logical || tr.dataset.physical;
+    if (!column) {
+      continue;
+    }
+    const typeSelect = tr.querySelector('.overlay-inspector-type');
+    const datetimeCheck = tr.querySelector('.overlay-inspector-datetime');
+    const type = typeSelect?.value ?? 'utf8';
+    const isDatetime = datetimeCheck?.checked && type === 'f64';
+    columns.push(column);
+    types.push(type);
+    semantics.push(isDatetime ? 'datetime' : '');
+  }
+  return { columns, types, semantics };
+}
+
+function applyOverlayInspectorEdits() {
+  const { columns, types, semantics } = readOverlayInspectorEdits();
+  if (!columns.length) {
+    setStatus('No overlay columns to apply');
+    return;
+  }
+  postControl({
+    op: 'updateOverlayBulk',
+    tableId: getDatasetId(),
+    overlayId: getOverlayId(),
+    columns,
+    types,
+    semantics,
+  });
+  setStatus(`Applying overlay types for ${columns.length} column(s)…`);
+}
+
+function getTableById(tableId) {
+  return projectTables.find((t) => t.id === tableId);
+}
+
+function linkableResultTables() {
+  return projectTables.filter((t) => t.hasFileOrigin !== false || t.kind === 'result');
+}
+
+function sourceTableCandidates(excludeId) {
+  return projectTables.filter((t) => t.id !== excludeId);
+}
+
+function joinStrategyLabel(strategy) {
+  if (strategy === 'source_row_id') {
+    return 'source row id';
+  }
+  if (strategy === 'row_index') {
+    return 'row order';
+  }
+  return 'column match';
+}
+
+function relationshipJoinLabel(rel) {
+  const strategy = rel.joinSpec?.strategy ?? 'column_match';
+  return `${rel.fromName || rel.from} → ${rel.toName || rel.to} (${joinStrategyLabel(strategy)})`;
+}
+
+function updateLinkStrategyVisibility(prefix = 'link') {
+  const strategy = document.getElementById(`${prefix}-strategy-picker`)?.value ?? 'column_match';
+  const showColumns = strategy === 'column_match';
+  const showResultOnly = strategy === 'source_row_id';
+  document.getElementById(`${prefix}-result-col-label`)?.classList.toggle('is-hidden', !showColumns && !showResultOnly);
+  document.getElementById(`${prefix}-source-col-label`)?.classList.toggle('is-hidden', !showColumns);
+  if (prefix === 'link' || prefix === 'link-dialog') {
+    document.getElementById(`${prefix}-result-col-label`)?.classList.toggle('is-hidden', strategy === 'row_index');
+  }
+}
+
+function fillColumnSelect(select, columns, selected = '') {
+  if (!select) {
+    return;
+  }
+  select.replaceChildren();
+  for (const name of columns) {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    opt.selected = name === selected;
+    select.appendChild(opt);
+  }
+}
+
+function applyJoinSpecToControls(prefix, spec, resultHeaders, sourceHeaders) {
+  const strategyPicker = document.getElementById(`${prefix}-strategy-picker`);
+  if (strategyPicker && spec?.strategy) {
+    strategyPicker.value = spec.strategy;
+  }
+  updateLinkStrategyVisibility(prefix);
+  const resultCol = spec?.resultJoinColumn ?? spec?.resultColumn ?? resultHeaders[0] ?? '';
+  const sourceCol = spec?.sourceJoinColumn ?? spec?.sourceColumn ?? sourceHeaders[0] ?? '';
+  fillColumnSelect(document.getElementById(`${prefix}-result-col-picker`), resultHeaders, resultCol);
+  fillColumnSelect(document.getElementById(`${prefix}-source-col-picker`), sourceHeaders, sourceCol);
+}
+
+function buildJoinSpecFromControls(prefix) {
+  const strategy = document.getElementById(`${prefix}-strategy-picker`)?.value ?? 'column_match';
+  if (strategy === 'row_index') {
+    return { strategy: 'row_index' };
+  }
+  if (strategy === 'source_row_id') {
+    return {
+      strategy: 'source_row_id',
+      resultColumn: document.getElementById(`${prefix}-result-col-picker`)?.value ?? '',
+      sourceColumn: '_row_id',
+    };
+  }
+  return {
+    strategy: 'column_match',
+    resultJoinColumn: document.getElementById(`${prefix}-result-col-picker`)?.value ?? '',
+    sourceJoinColumn: document.getElementById(`${prefix}-source-col-picker`)?.value ?? '',
+  };
+}
+
+function requestJoinKeyProposals(resultTableId, sourceTableId, prefix = 'link') {
+  if (!resultTableId || !sourceTableId) {
+    return;
+  }
+  linkProposalPrefix = prefix;
+  postControl({
+    op: 'proposeJoinKeys',
+    resultTableId,
+    sourceTableId,
+  });
+}
+
+function onJoinKeysProposed(data) {
+  linkJoinProposals = data;
+  const prefix = linkProposalPrefix || 'link';
+  const resultTable = getTableById(data.resultTableId);
+  const sourceTable = getTableById(data.sourceTableId);
+  const resultHeaders = resultTable?.physicalColumns?.length
+    ? resultTable.physicalColumns
+    : (pendingImportResult?.headers ?? datasetColumns.map((c) => c.name));
+  const sourceHeaders = sourceTable?.physicalColumns ?? [];
+  const recommended = data.recommended ?? data.proposals?.[0] ?? {};
+  const spec = {
+    strategy: recommended.strategy ?? 'column_match',
+    resultJoinColumn: recommended.resultJoinColumn,
+    sourceJoinColumn: recommended.sourceJoinColumn,
+    resultColumn: recommended.resultColumn,
+    sourceColumn: recommended.sourceColumn,
+  };
+  applyJoinSpecToControls(prefix, spec, resultHeaders, sourceHeaders);
+  const hintId = prefix === 'import-result'
+    ? 'import-result-join-hint'
+    : prefix === 'link-dialog'
+      ? 'link-dialog-hint'
+      : null;
+  const hint = hintId ? document.getElementById(hintId) : null;
+  if (hint && data.proposals?.[0]?.label) {
+    hint.textContent = data.proposals[0].label;
+    if (spec.strategy === 'row_index') {
+      hint.textContent += ' — assumes result rows align 1:1 with source row order.';
+    }
+  }
+}
+
+function tableParticipatesInJoin(tableId) {
+  return projectRelationships.some(
+    (rel) => rel.kind === 'join_on' && (rel.from === tableId || rel.to === tableId),
+  );
+}
+
+function overlayContextBadge(context) {
+  switch (context) {
+  case 'chart': return 'chart';
+  case 'join': return 'join';
+  case 'raw_text': return 'raw';
+  default: return context || 'default';
+  }
+}
+
+function toggleExplorerTableExpanded(tableId) {
+  if (explorerExpandedTables.has(tableId)) {
+    explorerExpandedTables.delete(tableId);
+  } else {
+    explorerExpandedTables.add(tableId);
+  }
+  renderProjectExplorer();
+}
+
+function renderExplorerTableGroup(containerId, kind) {
+  const container = document.getElementById(containerId);
+  if (!container) {
+    return;
+  }
+  container.replaceChildren();
+  const tables = projectTables.filter((t) => t.kind === kind);
+  if (!tables.length) {
+    const empty = document.createElement('li');
+    empty.className = 'explorer-tree-empty';
+    empty.textContent = kind === 'source' ? 'No source tables' : 'No result tables';
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const table of tables) {
+    container.appendChild(buildExplorerTableEntry(table));
+  }
+}
+
+function buildExplorerTableEntry(table) {
+  const expanded = explorerExpandedTables.has(table.id) || table.id === activeDatasetId;
+  if (table.id === activeDatasetId && !explorerExpandedTables.has(table.id)) {
+    explorerExpandedTables.add(table.id);
+  }
+
+  const tableLi = document.createElement('li');
+  const tableRow = document.createElement('div');
+  tableRow.className = `explorer-table-row${table.id === activeDatasetId ? ' is-active' : ''}`;
+  tableRow.title = table.id;
+
+  const expand = document.createElement('span');
+  expand.className = 'explorer-expand';
+  expand.textContent = expanded ? '▼' : '▶';
+  expand.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleExplorerTableExpanded(table.id);
+  });
+
+  const name = document.createElement('span');
+  name.className = 'explorer-table-name';
+  name.textContent = table.displayName || table.id;
+
+  const meta = document.createElement('span');
+  meta.className = 'explorer-meta';
+  meta.textContent = `${(table.rowCount ?? 0).toLocaleString()} rows`;
+
+  tableRow.appendChild(expand);
+  tableRow.appendChild(name);
+  tableRow.appendChild(meta);
+  if (table.kind !== 'joined' && tableParticipatesInJoin(table.id)) {
+    const badge = document.createElement('span');
+    badge.className = 'explorer-badge badge-join';
+    badge.textContent = 'linked';
+    badge.title = 'Participates in a join relationship';
+    tableRow.appendChild(badge);
+  }
+  tableRow.addEventListener('click', () => {
+    explorerExpandedTables.add(table.id);
+    const overlayId = table.id === activeDatasetId
+      ? activeOverlayId
+      : defaultOverlayForTable(table.id);
+    setActiveTable(table.id, overlayId || defaultOverlayForTable(table.id));
+  });
+  tableLi.appendChild(tableRow);
+
+  if (expanded && table.overlays?.length) {
+    const overlayList = document.createElement('ul');
+    overlayList.className = 'explorer-tree';
+    for (const overlay of table.overlays) {
+      const overlayLi = document.createElement('li');
+      const overlayRow = document.createElement('div');
+      const isActiveOverlay = table.id === activeDatasetId && overlay.id === activeOverlayId;
+      overlayRow.className = `explorer-overlay-row${isActiveOverlay ? ' is-active' : ''}`;
+      overlayRow.textContent = `${overlay?.name ?? overlay?.id ?? 'overlay'} (${overlayContextBadge(overlay?.context)})`;
+      overlayRow.title = overlay.id;
+      overlayRow.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (table.id !== activeDatasetId) {
+          setActiveTable(table.id, overlay.id);
+        } else {
+          setOverlay(overlay.id);
+        }
+      });
+      overlayLi.appendChild(overlayRow);
+      overlayList.appendChild(overlayLi);
+    }
+    tableLi.appendChild(overlayList);
+  }
+  return tableLi;
+}
+
+function joinedTableForRelationship(relationshipId) {
+  return projectTables.find((t) => t.kind === 'joined' && t.joinRelationshipId === relationshipId) ?? null;
+}
+
+function openJoinView(relationshipId) {
+  if (!relationshipId) {
+    setStatus('Cannot build joined view — missing relationship id');
+    return;
+  }
+  setDataMapViewActive(false);
+  setOverlayInspectorViewActive(false);
+  prepareDatasetSwitch();
+  pendingOpenJoinRelId = relationshipId;
+  setStatus('Building joined view…');
+  postControl({ op: 'openJoinView', relationshipId });
+}
+
+function renderExplorerJoinedViews() {
+  const container = document.getElementById('explorer-joined');
+  if (!container) {
+    return;
+  }
+  container.replaceChildren();
+  const joinRels = projectRelationships.filter((rel) => rel.kind === 'join_on');
+  if (!joinRels.length) {
+    const empty = document.createElement('li');
+    empty.className = 'explorer-tree-empty';
+    empty.textContent = 'No joins — link a result table first';
+    container.appendChild(empty);
+    return;
+  }
+  for (const rel of joinRels) {
+    const joined = joinedTableForRelationship(rel.id);
+    if (joined) {
+      container.appendChild(buildExplorerTableEntry(joined));
+      continue;
+    }
+    const li = document.createElement('li');
+    const row = document.createElement('div');
+    row.className = 'explorer-table-row explorer-joined-pending';
+    row.title = 'Build a combined view of these joined tables';
+
+    const name = document.createElement('span');
+    name.className = 'explorer-table-name';
+    name.textContent = `${rel.fromName || rel.from} ⋈ ${rel.toName || rel.to}`;
+
+    const meta = document.createElement('span');
+    meta.className = 'explorer-meta';
+    meta.textContent = 'click to build';
+
+    row.appendChild(name);
+    row.appendChild(meta);
+    row.addEventListener('click', () => openJoinView(rel.id));
+    li.appendChild(row);
+    container.appendChild(li);
+  }
+}
+
+function formatRelationshipLabel(rel) {
+  if (rel.kind === 'join_on') {
+    const spec = rel.joinSpec ?? {};
+    const strategy = spec.strategy ?? 'column_match';
+    let detail = joinStrategyLabel(strategy);
+    if (strategy === 'column_match' && spec.resultJoinColumn && spec.sourceJoinColumn) {
+      detail += `: ${spec.resultJoinColumn} = ${spec.sourceJoinColumn}`;
+    } else if (strategy === 'source_row_id' && spec.resultColumn) {
+      detail += `: ${spec.resultColumn} → _row_id`;
+    }
+    return `${rel.fromName || rel.from} → ${rel.toName || rel.to} (${detail})`;
+  }
+  if (rel.kind === 'derived_from') {
+    return `${rel.fromName || rel.from} derived from ${rel.toName || rel.to}`;
+  }
+  return `${rel.fromName || rel.from} → ${rel.toName || rel.to}`;
+}
+
+function renderExplorerRelationships() {
+  const container = document.getElementById('explorer-relationships');
+  if (!container) {
+    return;
+  }
+  container.replaceChildren();
+  if (!projectRelationships.length) {
+    const empty = document.createElement('li');
+    empty.className = 'explorer-tree-empty';
+    empty.textContent = 'No relationships — use Link result…';
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const rel of projectRelationships) {
+    const li = document.createElement('li');
+    const row = document.createElement('div');
+    row.className = 'explorer-rel-row';
+
+    const label = document.createElement('span');
+    label.className = 'explorer-rel-label';
+    label.textContent = formatRelationshipLabel(rel);
+
+    const actions = document.createElement('div');
+    actions.className = 'explorer-rel-actions';
+
+    if (rel.kind === 'join_on') {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.textContent = 'Edit';
+      editBtn.addEventListener('click', () => openLinkDialog({ relationshipId: rel.id }));
+      actions.appendChild(editBtn);
+
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.textContent = 'View';
+      viewBtn.title = 'Open the combined source + result view for this join';
+      viewBtn.addEventListener('click', () => {
+        const joined = joinedTableForRelationship(rel.id);
+        if (joined) {
+          setActiveTable(joined.id, defaultOverlayForTable(joined.id));
+        } else {
+          openJoinView(rel.id);
+        }
+      });
+      actions.appendChild(viewBtn);
+
+      const unlinkBtn = document.createElement('button');
+      unlinkBtn.type = 'button';
+      unlinkBtn.textContent = 'Unlink';
+      unlinkBtn.addEventListener('click', () => {
+        postControl({ op: 'unlinkRelationship', relationshipId: rel.id });
+      });
+      actions.appendChild(unlinkBtn);
+    }
+
+    row.appendChild(label);
+    row.appendChild(actions);
+    li.appendChild(row);
+    container.appendChild(li);
+  }
+}
+
+function renderProjectExplorer() {
+  renderExplorerTableGroup('explorer-sources', 'source');
+  renderExplorerTableGroup('explorer-results', 'result');
+  renderExplorerJoinedViews();
+  renderExplorerRelationships();
+  renderDataMap();
+  renderOverlayInspector();
+}
+
+function getDefaultOverlayForTable(table) {
+  return table?.overlays?.find((o) => o.isDefault) ?? table?.overlays?.[0];
+}
+
+function measureDataMapCard(table) {
+  const overlay = getDefaultOverlayForTable(table);
+  const colCount = Math.min(overlay?.columns?.length ?? 0, 8);
+  const extraCols = (overlay?.columns?.length ?? 0) > 8 ? 1 : 0;
+  const height = 52 + (colCount + extraCols) * 14;
+  return { width: 220, height, overlay };
+}
+
+function renderDataMap() {
+  const svg = document.getElementById('data-map-svg');
+  if (!svg) {
+    return;
+  }
+  while (svg.firstChild) {
+    svg.removeChild(svg.firstChild);
+  }
+
+  const sources = projectTables.filter((t) => t.kind === 'source');
+  const results = projectTables.filter((t) => t.kind === 'result');
+  const joinedTables = projectTables.filter((t) => t.kind === 'joined');
+  if (!sources.length && !results.length) {
+    svg.setAttribute('viewBox', '0 0 800 200');
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    text.setAttribute('x', '40');
+    text.setAttribute('y', '80');
+    text.setAttribute('fill', '#6b7d90');
+    text.textContent = 'Import or load data to see the relationship map.';
+    svg.appendChild(text);
+    return;
+  }
+
+  const cardPositions = new Map();
+  const cardGap = 24;
+  const leftX = 40;
+  const rightX = 420;
+  const joinedX = 800;
+  let leftY = 40;
+  let rightY = 40;
+  let joinedY = 40;
+
+  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+  const marker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
+  marker.setAttribute('id', 'arrowhead');
+  marker.setAttribute('markerWidth', '8');
+  marker.setAttribute('markerHeight', '8');
+  marker.setAttribute('refX', '6');
+  marker.setAttribute('refY', '3');
+  marker.setAttribute('orient', 'auto');
+  const markerPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  markerPath.setAttribute('d', 'M0,0 L0,6 L6,3 z');
+  markerPath.setAttribute('fill', '#4da3ff');
+  marker.appendChild(markerPath);
+  defs.appendChild(marker);
+  svg.appendChild(defs);
+
+  const createCard = (table, x, y) => {
+    const { width, height, overlay } = measureDataMapCard(table);
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.classList.add('data-map-card');
+    if (table.id === activeDatasetId) {
+      g.classList.add('is-active');
+    }
+    g.dataset.tableId = table.id;
+
+    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.classList.add('card-bg');
+    rect.setAttribute('x', String(x));
+    rect.setAttribute('y', String(y));
+    rect.setAttribute('width', String(width));
+    rect.setAttribute('height', String(height));
+    rect.setAttribute('rx', '8');
+    g.appendChild(rect);
+
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    title.setAttribute('x', String(x + 12));
+    title.setAttribute('y', String(y + 20));
+    title.textContent = table.displayName || table.id;
+    g.appendChild(title);
+
+    const meta = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    meta.classList.add('card-meta');
+    meta.setAttribute('x', String(x + 12));
+    meta.setAttribute('y', String(y + 36));
+    meta.textContent = `${table.kind} · ${(table.rowCount ?? 0).toLocaleString()} rows`;
+    g.appendChild(meta);
+
+    const cols = overlay?.columns ?? [];
+    const maxShow = 8;
+    cols.slice(0, maxShow).forEach((col, index) => {
+      if (!col?.logical) {
+        return;
+      }
+      const colText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      colText.classList.add('card-col');
+      colText.setAttribute('x', String(x + 12));
+      colText.setAttribute('y', String(y + 52 + index * 14));
+      const typeGlyph = col.type === 'f64' ? '#' : col.type === 'i32' ? 'n' : 'T';
+      colText.textContent = `${typeGlyph} ${col.logical}${col.physical !== col.logical ? ` ← ${col.physical}` : ''}`;
+      g.appendChild(colText);
+    });
+    if (cols.length > maxShow) {
+      const more = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      more.classList.add('card-col');
+      more.setAttribute('x', String(x + 12));
+      more.setAttribute('y', String(y + 52 + maxShow * 14));
+      more.textContent = `+ ${cols.length - maxShow} more columns`;
+      g.appendChild(more);
+    }
+
+    g.addEventListener('click', () => {
+      setActiveTable(table.id, defaultOverlayForTable(table.id));
+    });
+    svg.appendChild(g);
+    cardPositions.set(table.id, { x, y, width, height, cx: x + width / 2, cy: y + height / 2 });
+    return height;
+  };
+
+  for (const table of sources) {
+    const h = createCard(table, leftX, leftY);
+    leftY += h + cardGap;
+  }
+  for (const table of results) {
+    const h = createCard(table, rightX, rightY);
+    rightY += h + cardGap;
+  }
+  for (const table of joinedTables) {
+    const h = createCard(table, joinedX, joinedY);
+    joinedY += h + cardGap;
+  }
+
+  const maxY = Math.max(leftY, rightY, joinedY, 300);
+  svg.setAttribute('viewBox', `0 0 ${joinedTables.length ? 1100 : 720} ${maxY + 40}`);
+
+  for (const joined of joinedTables) {
+    const rel = projectRelationships.find((r) => r.id === joined.joinRelationshipId);
+    const joinedPos = cardPositions.get(joined.id);
+    if (!rel || !joinedPos) {
+      continue;
+    }
+    for (const parentId of [rel.from, rel.to]) {
+      const parentPos = cardPositions.get(parentId);
+      if (!parentPos) {
+        continue;
+      }
+      const x1 = parentPos.x + parentPos.width;
+      const y1 = parentPos.cy;
+      const x2 = joinedPos.x;
+      const y2 = joinedPos.cy;
+      const midX = (x1 + x2) / 2;
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.classList.add('data-map-edge', 'derived-edge');
+      path.setAttribute('d', `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`);
+      svg.appendChild(path);
+    }
+  }
+
+  for (const rel of projectRelationships) {
+    const fromPos = cardPositions.get(rel.from);
+    const toPos = cardPositions.get(rel.to);
+    if (!fromPos || !toPos) {
+      continue;
+    }
+    const x1 = fromPos.x;
+    const y1 = fromPos.cy;
+    const x2 = toPos.x + toPos.width;
+    const y2 = toPos.cy;
+    const midX = (x1 + x2) / 2;
+
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.classList.add('data-map-edge');
+    path.classList.add(rel.kind === 'derived_from' ? 'derived-edge' : 'join-edge');
+    path.setAttribute('d', `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`);
+    if (rel.kind === 'join_on') {
+      path.setAttribute('marker-end', 'url(#arrowhead)');
+      path.dataset.relationshipId = rel.id;
+      path.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openLinkDialog({ relationshipId: rel.id });
+      });
+    }
+    svg.appendChild(path);
+
+    const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    label.classList.add('data-map-edge-label');
+    label.setAttribute('x', String(midX));
+    label.setAttribute('y', String((y1 + y2) / 2 - 6));
+    label.setAttribute('text-anchor', 'middle');
+    label.textContent = rel.kind === 'join_on'
+      ? joinStrategyLabel(rel.joinSpec?.strategy ?? 'column_match')
+      : 'derived';
+    svg.appendChild(label);
+  }
+}
+
+function setDataMapViewActive(active, { skipPeerUpdate = false } = {}) {
+  dataMapViewActive = active;
+  if (active && !skipPeerUpdate) {
+    setOverlayInspectorViewActive(false, { skipPeerUpdate: true });
+  }
+  const mainColumn = document.querySelector('.main-column');
+  const dataMap = document.getElementById('data-map');
+  const btn = document.getElementById('btn-data-map-toggle');
+  if (mainColumn) {
+    mainColumn.classList.toggle('view-data-map', active);
+  }
+  if (dataMap) {
+    dataMap.classList.toggle('hidden', !active);
+    dataMap.hidden = !active;
+    dataMap.setAttribute('aria-hidden', active ? 'false' : 'true');
+  }
+  if (btn) {
+    btn.classList.toggle('toggle-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.textContent = active ? 'Chart + grid' : 'Data map';
+  }
+  if (active) {
+    renderDataMap();
+    if (chart) {
+      setTimeout(() => chart.reflow(), 0);
+    }
+  } else if (chart) {
+    chart.reflow();
+  }
+}
+
+function setOverlayInspectorViewActive(active, { skipPeerUpdate = false } = {}) {
+  overlayInspectorViewActive = active;
+  if (active && !skipPeerUpdate) {
+    setDataMapViewActive(false, { skipPeerUpdate: true });
+  }
+  const mainColumn = document.querySelector('.main-column');
+  const panel = document.getElementById('overlay-inspector');
+  const btn = document.getElementById('btn-overlay-inspector-toggle');
+  if (mainColumn) {
+    mainColumn.classList.toggle('view-overlay-inspector', active);
+  }
+  if (panel) {
+    panel.classList.toggle('is-collapsed', !active);
+  }
+  if (btn) {
+    btn.classList.toggle('toggle-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.textContent = active ? 'Chart + grid' : 'Overlay mapping';
+  }
+  renderOverlayInspector();
+  if (!active && chart) {
+    chart.reflow();
+  }
+}
+
+function toggleDataMapView() {
+  setDataMapViewActive(!dataMapViewActive);
+}
+
+function toggleOverlayInspectorView() {
+  setOverlayInspectorViewActive(!overlayInspectorViewActive);
+}
+
+function openLinkDialog(options = {}) {
+  const panel = document.getElementById('link-dialog');
+  if (!panel) {
+    return;
+  }
+  editingLinkRelationshipId = options.relationshipId ?? '';
+  panel.classList.remove('hidden');
+  panel.hidden = false;
+  panel.setAttribute('aria-hidden', 'false');
+
+  const rel = editingLinkRelationshipId
+    ? projectRelationships.find((r) => r.id === editingLinkRelationshipId)
+    : null;
+  populateLinkDialog(rel?.from ?? options.resultTableId ?? activeDatasetId, rel?.to ?? options.sourceTableId ?? '');
+  document.getElementById('link-dialog-title').textContent =
+    rel ? 'Edit join relationship' : 'Link result to source';
+}
+
+function hideLinkDialog() {
+  const panel = document.getElementById('link-dialog');
+  if (!panel) {
+    return;
+  }
+  panel.classList.add('hidden');
+  panel.hidden = true;
+  panel.setAttribute('aria-hidden', 'true');
+  editingLinkRelationshipId = '';
+}
+
+function populateLinkDialog(resultTableId = '', sourceTableId = '') {
+  const resultPicker = document.getElementById('link-dialog-result-picker');
+  const sourcePicker = document.getElementById('link-dialog-source-picker');
+  if (!resultPicker || !sourcePicker) {
+    return;
+  }
+
+  const resolvedResultId = resultTableId || activeDatasetId;
+  resultPicker.replaceChildren();
+  for (const table of linkableResultTables()) {
+    const opt = document.createElement('option');
+    opt.value = table.id;
+    opt.textContent = `${table.displayName || table.id} (${table.rowCount ?? 0})`;
+    opt.selected = table.id === resolvedResultId;
+    resultPicker.appendChild(opt);
+  }
+
+  const selectedResultId = resultPicker.value || resolvedResultId;
+  sourcePicker.replaceChildren();
+  const blank = document.createElement('option');
+  blank.value = '';
+  blank.textContent = 'Select source…';
+  sourcePicker.appendChild(blank);
+  for (const table of sourceTableCandidates(selectedResultId)) {
+    const opt = document.createElement('option');
+    opt.value = table.id;
+    opt.textContent = `${table.displayName || table.id} (${table.rowCount ?? 0})`;
+    opt.selected = table.id === sourceTableId;
+    sourcePicker.appendChild(opt);
+  }
+
+  const existingJoin = editingLinkRelationshipId
+    ? projectRelationships.find((r) => r.id === editingLinkRelationshipId)
+    : projectRelationships.find(
+      (r) => r.kind === 'join_on' && r.from === selectedResultId && r.to === sourcePicker.value,
+    ) ?? projectRelationships.find((r) => r.kind === 'join_on' && r.from === selectedResultId);
+
+  if (existingJoin) {
+    if (!sourcePicker.value) {
+      sourcePicker.value = existingJoin.to;
+    }
+    if (existingJoin.joinSpec) {
+      const resultTable = getTableById(selectedResultId);
+      const sourceTable = getTableById(existingJoin.to);
+      applyJoinSpecToControls(
+        'link-dialog',
+        existingJoin.joinSpec,
+        resultTable?.physicalColumns ?? [],
+        sourceTable?.physicalColumns ?? [],
+      );
+    }
+  } else if (sourcePicker.value) {
+    requestJoinKeyProposals(selectedResultId, sourcePicker.value, 'link-dialog');
+  } else {
+    updateLinkStrategyVisibility('link-dialog');
+  }
+}
+
+function renderLinkPanelPickers() {
+  populateLinkDialog();
+}
+
+function applyLinkToSource() {
+  const resultTableId = document.getElementById('link-dialog-result-picker')?.value || activeDatasetId;
+  const sourceTableId = document.getElementById('link-dialog-source-picker')?.value;
+  if (!resultTableId || !sourceTableId) {
+    setStatus('Select result and source tables to link');
+    return;
+  }
+  postControl({
+    op: 'linkToSource',
+    resultTableId,
+    sourceTableId,
+    toOverlayId: 'ov_default',
+    ...buildJoinSpecFromControls('link-dialog'),
+  });
+  hideLinkDialog();
+}
+
+function updateLinkRelationship() {
+  const resultTableId = document.getElementById('link-dialog-result-picker')?.value || activeDatasetId;
+  const sourceTableId = document.getElementById('link-dialog-source-picker')?.value;
+  const rel = editingLinkRelationshipId
+    ? projectRelationships.find((r) => r.id === editingLinkRelationshipId)
+    : projectRelationships.find(
+      (r) => r.kind === 'join_on' && r.from === resultTableId && r.to === sourceTableId,
+    );
+  if (!rel) {
+    setStatus('No existing join to update — use Link instead');
+    return;
+  }
+  postControl({
+    op: 'updateRelationship',
+    relationshipId: rel.id,
+    ...buildJoinSpecFromControls('link-dialog'),
+  });
+  hideLinkDialog();
+}
+
+function unlinkLinkRelationship() {
+  const resultTableId = document.getElementById('link-dialog-result-picker')?.value || activeDatasetId;
+  const sourceTableId = document.getElementById('link-dialog-source-picker')?.value;
+  const rel = editingLinkRelationshipId
+    ? projectRelationships.find((r) => r.id === editingLinkRelationshipId)
+    : projectRelationships.find(
+      (r) => r.kind === 'join_on' && r.from === resultTableId && r.to === sourceTableId,
+    );
+  if (!rel) {
+    setStatus('No join selected to unlink');
+    return;
+  }
+  postControl({ op: 'unlinkRelationship', relationshipId: rel.id });
+  hideLinkDialog();
+}
+
+function showImportResultPanel(data) {
+  pendingImportResult = data;
+  const panel = document.getElementById('import-result-panel');
+  if (!panel) {
+    return;
+  }
+  panel.classList.remove('hidden');
+  panel.hidden = false;
+  panel.setAttribute('aria-hidden', 'false');
+  document.getElementById('import-result-detail').textContent =
+    `${basename(data.path)} imported as result table. Choose a source to enable drill-down.`;
+  const sourcePicker = document.getElementById('import-result-source-picker');
+  sourcePicker.replaceChildren();
+  const blank = document.createElement('option');
+  blank.value = '';
+  blank.textContent = 'Select source…';
+  sourcePicker.appendChild(blank);
+  for (const table of sourceTableCandidates(data.tableId)) {
+    const opt = document.createElement('option');
+    opt.value = table.id;
+    opt.textContent = table.displayName || table.id;
+    sourcePicker.appendChild(opt);
+  }
+  fillColumnSelect(document.getElementById('import-result-result-col-picker'), data.headers ?? []);
+  applyJoinSpecToControls('import-result', { strategy: 'column_match' }, data.headers ?? [], []);
+  document.getElementById('import-result-join-hint').textContent = '';
+}
+
+function hideImportResultPanel() {
+  pendingImportResult = null;
+  const panel = document.getElementById('import-result-panel');
+  if (!panel) {
+    return;
+  }
+  panel.classList.add('hidden');
+  panel.hidden = true;
+  panel.setAttribute('aria-hidden', 'true');
+}
+
+function confirmImportResultLink() {
+  if (!pendingImportResult) {
+    return;
+  }
+  const sourceTableId = document.getElementById('import-result-source-picker')?.value;
+  if (!sourceTableId) {
+    setStatus('Select a source table or skip linking');
+    return;
+  }
+  const joinSpec = buildJoinSpecFromControls('import-result');
+  setStatus('Linking result to source…');
+  logToHost(
+    'info',
+    'ImportLink',
+    `linkToSource result=${pendingImportResult.tableId} source=${sourceTableId} strategy=${joinSpec.strategy ?? 'column_match'}`,
+  );
+  postControl({
+    op: 'linkToSource',
+    resultTableId: pendingImportResult.tableId,
+    sourceTableId,
+    toOverlayId: 'ov_default',
+    ...joinSpec,
+  });
+}
+
+function skipImportResultLink() {
+  if (pendingImportResult?.tableId) {
+    setActiveTable(pendingImportResult.tableId);
+  }
+  hideImportResultPanel();
+  setStatus('Result imported without source link');
+}
+
 function onDatasetInfo(data) {
+  if (data.datasetId) {
+    activeDatasetId = data.datasetId;
+  }
+  renderProjectPickers();
   datasetTotalRows = Number(data.rowCount) || 0;
   totalRows = datasetTotalRows;
-  datasetColumns = Array.isArray(data.columns) ? data.columns : [];
+  const columns = Array.isArray(data.columns) ? data.columns : [];
 
-  if (totalRows === 0 && datasetColumns.length === 0) {
+  if (totalRows === 0 && columns.length === 0) {
     applyEmptyDatasetUi();
     renderEmptyChart();
     setStatus('Ready — open a file or request demo data');
@@ -1055,19 +2170,172 @@ function onDatasetInfo(data) {
   }
 
   resetDatasetState();
-  initializeColumnWidths();
-  buildGridHeader();
-  initGridScrollSurface();
-  chartConfig = inferDefaultChartConfig(datasetColumns);
+  applyDatasetColumns(columns, { rebuildChart: false });
+  chartDatasetColumns = Array.isArray(data.chartColumns) && data.chartColumns.length
+    ? data.chartColumns.filter((col) => col?.name).map((col) => ({
+      name: col.name,
+      type: col.type ?? 'utf8',
+      semantic: col.semantic,
+    }))
+    : columns.filter((col) => col?.name).map((col) => ({
+      name: col.name,
+      type: col.type ?? 'utf8',
+      semantic: col.semantic,
+    }));
+  chartConfig = inferDefaultChartConfig(columnsForChart());
   populateChartSetupUi();
   if (totalRows > 0 && validateChartConfig().ok) {
     refreshChartForMode();
   }
+  initGridScrollSurface();
   const subtitle = document.querySelector('.header-subtitle');
   if (subtitle) {
+    const name = data.displayName ? `${data.displayName} · ` : '';
     subtitle.textContent =
-      `${totalRows.toLocaleString()} rows · ${datasetColumns.length} columns · columnar-v1 SharedBuffer`;
+      `${name}${totalRows.toLocaleString()} rows · ${datasetColumns.length} columns · overlay ${getOverlayId() || 'default'}`;
   }
+}
+
+function onProjectInfo(data) {
+  projectTables = Array.isArray(data.tables) ? data.tables : [];
+  projectRelationships = Array.isArray(data.relationships) ? data.relationships : [];
+  if (data.logFilePath) {
+    appLogFilePath = data.logFilePath;
+  }
+  if (data.activeTableId) {
+    activeDatasetId = data.activeTableId;
+  }
+  if (data.activeOverlayId) {
+    activeOverlayId = data.activeOverlayId;
+  }
+  if (pendingOpenJoinRelId) {
+    const joined = joinedTableForRelationship(pendingOpenJoinRelId);
+    if (joined) {
+      activeDatasetId = joined.id;
+      activeOverlayId = defaultOverlayForTable(joined.id) || 'ov_default';
+      explorerExpandedTables.add(joined.id);
+    }
+  }
+  renderProjectExplorer();
+}
+
+function renderProjectPickers() {
+  renderProjectExplorer();
+}
+
+function applyOverlayEdit() {
+  applyOverlayInspectorEdits();
+}
+
+function materializeSummaryTable() {
+  if (chartConfig.mode !== 'summary' || !validateSummaryChartConfig().ok) {
+    setStatus('Switch to summary mode with a valid group-by configuration first');
+    return;
+  }
+  postControl({
+    op: 'materializeSummary',
+    datasetId: getDatasetId(),
+    overlayId: getOverlayId(),
+    mode: 'summary',
+    groupBy: chartConfig.categoryColumn,
+    splitBy: chartConfig.splitBy ?? '',
+    valueColumns: chartConfig.valueColumns,
+    aggFuncs: chartConfig.valueColumns.map((name) => chartConfig.valueAggs[name] ?? 'sum'),
+    chartType: chartConfig.chartType,
+  });
+}
+
+function prepareDatasetSwitch() {
+  gridFilter = null;
+  loadedSliceOffset = -1;
+  loadedRows = [];
+  pendingSliceOffset = 0;
+  highlightedGridRow = -1;
+  pendingGridDrillRow = -1;
+  datasetColumns = [];
+  columnWidths = [];
+  columnDefaultWidths = [];
+  buildGridHeader();
+  const tbody = document.querySelector('#grid tbody');
+  if (tbody) {
+    tbody.replaceChildren();
+  }
+}
+
+function setActiveTable(tableId, overlayId = '') {
+  setOverlayInspectorViewActive(false);
+  activeDatasetId = tableId;
+  activeOverlayId = overlayId || defaultOverlayForTable(tableId) || activeOverlayId;
+  prepareDatasetSwitch();
+  renderProjectExplorer();
+  postControl({
+    op: 'setActiveTable',
+    tableId,
+    overlayId: activeOverlayId,
+  });
+}
+
+function setOverlay(overlayId) {
+  activeOverlayId = overlayId;
+  prepareDatasetSwitch();
+  renderProjectExplorer();
+  postControl({
+    op: 'setOverlay',
+    tableId: getDatasetId(),
+    overlayId,
+  });
+}
+
+function setupProjectPickers() {
+  setupLinkDialogControls();
+  setupImportResultPanelControls();
+  setupExplorerControls();
+}
+
+function setupExplorerControls() {
+  document.getElementById('btn-open-link-dialog')?.addEventListener('click', () => {
+    openLinkDialog({ resultTableId: activeDatasetId });
+  });
+  document.getElementById('btn-data-map-toggle')?.addEventListener('click', toggleDataMapView);
+  document.getElementById('btn-overlay-inspector-toggle')?.addEventListener('click', toggleOverlayInspectorView);
+  document.getElementById('overlay-inspector-apply')?.addEventListener('click', applyOverlayInspectorEdits);
+}
+
+function setupLinkPanelControls() {
+  setupLinkDialogControls();
+}
+
+function setupLinkDialogControls() {
+  document.getElementById('link-dialog-result-picker')?.addEventListener('change', () => {
+    populateLinkDialog(document.getElementById('link-dialog-result-picker')?.value);
+  });
+  document.getElementById('link-dialog-source-picker')?.addEventListener('change', (event) => {
+    const resultId = document.getElementById('link-dialog-result-picker')?.value || activeDatasetId;
+    if (event.target.value) {
+      requestJoinKeyProposals(resultId, event.target.value, 'link-dialog');
+    }
+  });
+  document.getElementById('link-dialog-strategy-picker')?.addEventListener('change', () => {
+    updateLinkStrategyVisibility('link-dialog');
+  });
+  document.getElementById('import-result-strategy-picker')?.addEventListener('change', () => {
+    updateLinkStrategyVisibility('import-result');
+  });
+  document.getElementById('link-dialog-apply')?.addEventListener('click', applyLinkToSource);
+  document.getElementById('link-dialog-update')?.addEventListener('click', updateLinkRelationship);
+  document.getElementById('link-dialog-unlink')?.addEventListener('click', unlinkLinkRelationship);
+  document.getElementById('link-dialog-cancel')?.addEventListener('click', hideLinkDialog);
+}
+
+function setupImportResultPanelControls() {
+  document.getElementById('import-result-source-picker')?.addEventListener('change', (event) => {
+    if (!pendingImportResult || !event.target.value) {
+      return;
+    }
+    requestJoinKeyProposals(pendingImportResult.tableId, event.target.value, 'import-result');
+  });
+  document.getElementById('import-result-link')?.addEventListener('click', confirmImportResultLink);
+  document.getElementById('import-result-skip')?.addEventListener('click', skipImportResultLink);
 }
 
 function applyEmptyDatasetUi() {
@@ -1283,6 +2551,10 @@ function renderVisibleWindow() {
       `<td class="col-index">${globalIndex.toLocaleString()}</td>` +
       row.cells.map((value, colIndex) =>
         renderGridCell(value, datasetColumns[colIndex])).join('');
+    tr.addEventListener('click', () => {
+      highlightedGridRow = globalIndex;
+      renderVisibleWindow();
+    });
     frag.appendChild(tr);
   }
   tbody.replaceChildren(frag);
@@ -1300,18 +2572,42 @@ function renderVisibleWindow() {
   updateGridMeta(first, loadedSliceOffset);
 }
 
+function loadedSliceEnd() {
+  return loadedSliceOffset >= 0 && loadedRows.length > 0
+    ? loadedSliceOffset + loadedRows.length - 1
+    : -1;
+}
+
+function resolveSliceStartForRow(row) {
+  let sliceStart = sliceStartForRow(row);
+  const sliceEnd = loadedSliceEnd();
+  if (loadedSliceOffset >= 0 && sliceStart === loadedSliceOffset && sliceEnd >= 0 && row > sliceEnd) {
+    sliceStart = loadedSliceOffset + loadedRows.length;
+  }
+  return sliceStart;
+}
+
 function ensureSliceForRow(row) {
   if (totalRows <= 0) {
     return;
   }
-  const sliceStart = sliceStartForRow(row);
-  if (sliceStart === loadedSliceOffset) {
-    renderVisibleWindow();
+
+  const sliceEnd = loadedSliceEnd();
+  if (sliceEnd >= 0 && row >= loadedSliceOffset && row <= sliceEnd) {
+    return;
+  }
+
+  const sliceStart = resolveSliceStartForRow(row);
+  if (sliceStart >= totalRows) {
+    return;
+  }
+  if (sliceStart === loadedSliceOffset && loadedRows.length > 0) {
     return;
   }
   if (sliceStart === pendingSliceOffset) {
     return;
   }
+
   pendingSliceOffset = sliceStart;
   setStatus(`Requesting rows ${sliceStart.toLocaleString()}–${Math.min(sliceStart + GRID_SLICE_ROWS - 1, totalRows - 1).toLocaleString()}…`);
   requestSlice(sliceStart);
@@ -1320,12 +2616,23 @@ function ensureSliceForRow(row) {
   }
 }
 
-function onGridSliceLoaded(payload) {
+function onGridSliceLoaded(payload, meta = null) {
+  // Ignore late-decoded buffers from a table that is no longer active.
+  if (meta?.datasetId && activeDatasetId && meta.datasetId !== activeDatasetId) {
+    if (!pendingOpenJoinRelId) {
+      return;
+    }
+    activeDatasetId = meta.datasetId;
+  }
   if (pendingSliceOffset >= 0 && payload.sliceOffset !== pendingSliceOffset) {
     return;
   }
+  if (Array.isArray(payload.columns) && payload.columns.length > 0) {
+    applyDatasetColumns(payload.columns, { rebuildChart: false, force: true });
+  }
   loadedSliceOffset = payload.sliceOffset;
   loadedRows = payload.rows;
+  gridSourceRowIds = Array.isArray(payload.sourceRowIndices) ? payload.sourceRowIndices : [];
   pendingSliceOffset = -1;
 
   if (payload.filter) {
@@ -1412,6 +2719,9 @@ function drillDownToGridRow(rowIndex) {
 }
 
 function onChartPointClick(point) {
+  if (!point) {
+    return;
+  }
   if (chartDrillContext.summary) {
     const category = point.name
       ?? chartDrillContext.pointCategories?.[point.index]
@@ -1428,7 +2738,9 @@ function onChartPointClick(point) {
     applySummaryGridFilter(category, splitValue);
     return;
   }
-  const rowIndex = resolveChartPointRow(point);
+  const rowIndex = Array.isArray(chartDrillContext.pointRows)
+    ? chartDrillContext.sliceOffset + point.index
+    : resolveChartPointRow(point);
   if (rowIndex == null || !drillDownToGridRow(rowIndex)) {
     setStatus('No matching grid row for this chart point');
     return;
@@ -1949,11 +3261,12 @@ function buildXAxisOptions(xSemantic, categories, chartType) {
 }
 
 function formatHighchartsSeries(series, chartType, chartMeta) {
+  const safeSeries = sanitizeChartSeries(series);
   const { type, stacking } = resolveSeriesType(chartType);
 
   if (type === 'pie') {
     const categories = Array.isArray(chartMeta?.pointCategories) ? chartMeta.pointCategories : [];
-    const first = series[0] ?? { name: 'Series', data: [] };
+    const first = safeSeries[0] ?? { name: 'Series', data: [] };
     return [{
       name: first.name,
       type: 'pie',
@@ -1966,7 +3279,7 @@ function formatHighchartsSeries(series, chartType, chartMeta) {
     }];
   }
 
-  return series.map((s, i) => ({
+  return safeSeries.map((s, i) => ({
     name: s.name,
     type,
     stacking,
@@ -1976,14 +3289,25 @@ function formatHighchartsSeries(series, chartType, chartMeta) {
   }));
 }
 
+function sanitizeChartSeries(series) {
+  return (Array.isArray(series) ? series : []).filter((s) => s != null).map((s, i) => ({
+    name: s.name ?? `Series ${i + 1}`,
+    data: Array.isArray(s.data) ? s.data : [],
+    type: s.type,
+    stacking: s.stacking,
+    color: s.color,
+  }));
+}
+
 function buildFacetedChartOptions(title, series, chartMeta) {
+  const safeSeries = sanitizeChartSeries(series);
   const xSemantic = chartMeta?.xSemantic ?? 'linear';
   const categories = Array.isArray(chartMeta?.pointCategories) ? chartMeta.pointCategories : null;
-  const n = Math.max(series.length, 1);
+  const n = Math.max(safeSeries.length, 1);
   const gap = 2;
   const paneHeight = (100 - gap * (n - 1)) / n;
   const base = baseChartOptions(title, xSemantic);
-  const yAxis = series.map((s, i) => ({
+  const yAxis = safeSeries.map((s, i) => ({
     title: { text: s.name, style: { color: '#9aa7b5' } },
     top: `${i * (paneHeight + gap)}%`,
     height: `${paneHeight}%`,
@@ -2002,7 +3326,7 @@ function buildFacetedChartOptions(title, series, chartMeta) {
     xAxis: buildXAxisOptions(xSemantic, categories, 'line'),
     yAxis,
     legend: { enabled: false },
-    series: series.map((s, i) => ({
+    series: safeSeries.map((s, i) => ({
       name: s.name,
       type: 'line',
       data: s.data,
@@ -2054,7 +3378,8 @@ function renderChart(series, slice, chartMeta) {
     return;
   }
 
-  if (!Array.isArray(series) || !series.length) {
+  const safeSeries = sanitizeChartSeries(series);
+  if (!safeSeries.length) {
     renderEmptyChart();
     return;
   }
@@ -2063,8 +3388,8 @@ function renderChart(series, slice, chartMeta) {
   const sliceCount = slice?.count ?? totalRows;
   const isFullDataset = sliceCount >= totalRows;
   const sliceEnd = Math.min(sliceOffset + sliceCount - 1, totalRows - 1);
-  const yNames = chartMeta?.yColumns ?? (chartMeta?.yColumn ? [chartMeta.yColumn] : series.map((s) => s.name));
-  const yLabel = yNames.length > 1 ? `${yNames.length} series` : (yNames[0] ?? series[0]?.name ?? 'value');
+  const yNames = chartMeta?.yColumns ?? (chartMeta?.yColumn ? [chartMeta.yColumn] : safeSeries.map((s) => s.name));
+  const yLabel = yNames.length > 1 ? `${yNames.length} series` : (yNames[0] ?? safeSeries[0]?.name ?? 'value');
   const chartType = chartMeta?.chartType ?? 'line';
   const isSummary = chartMeta?.summary === true;
   const isComponents = chartConfig.mode === 'components';
@@ -2095,21 +3420,21 @@ function renderChart(series, slice, chartMeta) {
     groupByColumn: chartMeta?.groupByColumn ?? null,
     splitByColumn: chartMeta?.splitByColumn ?? null,
     chartType,
-    seriesCount: series.length,
+    seriesCount: safeSeries.length,
   };
 
-  cacheExtentsFromPayload(series);
+  cacheExtentsFromPayload(safeSeries);
   const granValue = Number(document.getElementById('chart-granularity')?.value ?? FULL_RANGE_SLIDER);
   const panRatio = Number(document.getElementById('chart-pan')?.value ?? 0) / 100;
   const preserveWindow = granValue < FULL_RANGE_SLIDER && isDatetimeChartAxis();
 
-  const renderKey = `${chartType}|${chartMeta?.xSemantic}|${series.length}|${chartMeta?.pointCategories?.length ?? 0}|${isComponents ? 'c' : isSummary ? 's' : 'r'}`;
+  const renderKey = `${chartType}|${chartMeta?.xSemantic}|${safeSeries.length}|${chartMeta?.pointCategories?.length ?? 0}|${isComponents ? 'c' : isSummary ? 's' : 'r'}`;
 
   if (!chart || lastChartRenderKey !== renderKey) {
     if (chart) {
       chart.destroy();
     }
-    chart = Highcharts.chart('chart', buildChartOptions(title, series, chartMeta));
+    chart = Highcharts.chart('chart', buildChartOptions(title, safeSeries, chartMeta));
     lastChartRenderKey = renderKey;
     stopChartPlayback();
     resetChartAxisControls();
@@ -2117,7 +3442,7 @@ function renderChart(series, slice, chartMeta) {
     chart.setTitle({ text: title });
     chart.update({ chart: { inverted: chartType === 'bar' } }, false);
     chart.xAxis[0].update(buildXAxisOptions(chartMeta?.xSemantic, chartMeta?.pointCategories, chartType), false);
-    syncChartSeries(chart, series, chartType, chartMeta);
+    syncChartSeries(chart, safeSeries, chartType, chartMeta);
     if (preserveWindow) {
       applyChartXWindow(spanFromGranularity(granValue), panRatio);
     } else {
@@ -2130,21 +3455,21 @@ function renderChart(series, slice, chartMeta) {
   setTimeAxisControlsEnabled(isDatetimeChartAxis());
   updateChartDataExtents();
 
-  const pointCount = series[0]?.data?.length ?? 0;
+  const pointCount = safeSeries[0]?.data?.length ?? 0;
   if (isSummary) {
-    setStatus(`Summary chart updated (${pointCount} groups, ${series.length} series, computed on host)`);
+    setStatus(`Summary chart updated (${pointCount} groups, ${safeSeries.length} series, computed on host)`);
   } else if (isComponents) {
-    setStatus(`Components chart updated (${series.length} series, ${pointCount} pts, downsampled on host)`);
+    setStatus(`Components chart updated (${safeSeries.length} series, ${pointCount} pts, downsampled on host)`);
   } else {
     const statusDetail = isFullDataset
       ? `all ${totalRows.toLocaleString()} rows`
       : `rows ${sliceOffset.toLocaleString()}–${sliceEnd.toLocaleString()}`;
-    setStatus(`Chart updated (${statusDetail}, ${pointCount} pts, ${series.length} series)`);
+    setStatus(`Chart updated (${statusDetail}, ${pointCount} pts, ${safeSeries.length} series)`);
   }
 }
 
 function requestSlice(offset, count = GRID_SLICE_ROWS) {
-  const payload = { op: 'getSlice', offset, count, datasetId: 'sales-demo' };
+  const payload = { op: 'getSlice', offset, count, datasetId: getDatasetId(), overlayId: getGridOverlayId() };
   if (gridFilter?.groupBy && gridFilter.groupValue) {
     payload.filterGroupBy = gridFilter.groupBy;
     payload.filterGroupValue = gridFilter.groupValue;
@@ -2157,12 +3482,15 @@ function requestSlice(offset, count = GRID_SLICE_ROWS) {
 }
 
 function chartRequestPayload(offset, count) {
+  const chartBase = {
+    op: 'requestChart',
+    offset,
+    count,
+    datasetId: getDatasetId(),
+  };
   if (chartConfig.mode === 'summary') {
     return {
-      op: 'requestChart',
-      offset: 0,
-      count: 0,
-      datasetId: 'sales-demo',
+      ...chartBase,
       mode: 'summary',
       groupBy: chartConfig.categoryColumn,
       splitBy: chartConfig.splitBy ?? '',
@@ -2173,10 +3501,7 @@ function chartRequestPayload(offset, count) {
   }
   if (chartConfig.mode === 'components') {
     return {
-      op: 'requestChart',
-      offset: 0,
-      count: 0,
-      datasetId: 'sales-demo',
+      ...chartBase,
       mode: 'components',
       categoryColumn: chartConfig.categoryColumn ?? '',
       indexColumn: chartConfig.indexColumn ?? '',
@@ -2186,10 +3511,7 @@ function chartRequestPayload(offset, count) {
     };
   }
   return {
-    op: 'requestChart',
-    offset,
-    count,
-    datasetId: 'sales-demo',
+    ...chartBase,
     mode: 'raw',
     categoryColumn: chartConfig.categoryColumn,
     valueColumns: chartConfig.valueColumns,
@@ -2274,7 +3596,10 @@ function onSharedBuffer(event) {
   }
 
   if (meta.op === 'datasetReady') {
-    decodeInWorker(buffer, meta).catch((err) => setStatus(String(err)));
+    decodeInWorker(buffer, meta).catch((err) => {
+      logToHost('error', 'GridDecode', String(err));
+      setStatus(String(err));
+    });
     return;
   }
 }
@@ -2298,16 +3623,66 @@ function setupWebMessageListener() {
       setStatus(`Host ack ${data.bufferId}: sample=${JSON.stringify(data.sample)}`);
     } else if (data.op === 'readyToRead') {
       setStatus(`Host ready to read ${data.bufferId}`);
+    } else if (data.op === 'projectInfo') {
+      onProjectInfo(data);
     } else if (data.op === 'datasetInfo') {
       onDatasetInfo(data);
     } else if (data.op === 'chartError') {
-      setStatus(`Chart error: ${data.detail}`);
+      pendingOpenJoinRelId = '';
+      const logHint = appLogFilePath ? ` — see ${appLogFilePath}` : '';
+      setStatus(`Error: ${data.detail}${logHint}`);
       const hint = document.getElementById('chart-setup-hint');
       if (hint) {
         hint.textContent = data.detail;
         hint.classList.add('is-error');
         hint.classList.remove('is-ok');
       }
+    } else if (data.op === 'joinViewOpened') {
+      pendingOpenJoinRelId = '';
+      if (data.tableId) {
+        activeDatasetId = data.tableId;
+        activeOverlayId = defaultOverlayForTable(data.tableId) || 'ov_default';
+        explorerExpandedTables.add(data.tableId);
+      }
+      renderProjectExplorer();
+      if (loadedSliceOffset < 0 && totalRows > 0) {
+        pendingSliceOffset = 0;
+        requestSlice(0);
+      }
+      setStatus('Joined view ready');
+    } else if (data.op === 'materialized') {
+      setStatus(`Materialized result table ${data.tableId}`);
+    } else if (data.op === 'joinKeysProposed') {
+      onJoinKeysProposed(data);
+    } else if (data.op === 'relationshipLinked') {
+      pendingOpenJoinRelId = '';
+      if (pendingImportResult) {
+        hideImportResultPanel();
+      }
+      if (data.joinedTableId) {
+        setDataMapViewActive(false);
+        setOverlayInspectorViewActive(false);
+        prepareDatasetSwitch();
+        activeDatasetId = data.joinedTableId;
+        activeOverlayId = defaultOverlayForTable(data.joinedTableId) || 'ov_default';
+        explorerExpandedTables.add(data.joinedTableId);
+        renderProjectExplorer();
+        pendingSliceOffset = 0;
+        requestSlice(0);
+        setStatus(`Linked and opened joined view (${data.relationshipId})`);
+      } else if (pendingImportResult?.tableId) {
+        setActiveTable(pendingImportResult.tableId);
+        setStatus(`Linked result to source (${data.relationshipId})`);
+      } else {
+        setStatus(`Linked result to source (${data.relationshipId})`);
+      }
+    } else if (data.op === 'relationshipUpdated') {
+      setStatus(`Updated join ${data.relationshipId}`);
+    } else if (data.op === 'relationshipUnlinked') {
+      setStatus(`Removed join ${data.relationshipId}`);
+    } else if (data.op === 'importResultReady') {
+      showImportResultPanel(data);
+      setActiveTable(data.tableId);
     } else if (data.op === 'importStatus') {
       if (data.state === 'loading') {
         setStatus(`Importing ${data.detail}…`);
@@ -2374,7 +3749,7 @@ function writePingBuffer() {
   const view = new Float64Array(buf);
   view[0] = Math.random() * 1000;
   view[1] = Math.random() * 1000;
-  postControl({ op: 'bufferFilled', bufferId: 'ping', byteLength: 16, datasetId: 'sales-demo' });
+  postControl({ op: 'bufferFilled', bufferId: 'ping', byteLength: 16, datasetId: getDatasetId() });
   setStatus('Posted bufferFilled for ping');
 }
 
@@ -2383,13 +3758,27 @@ async function requestViaHostObject() {
     setStatus('nativeHost not available');
     return;
   }
-  const result = await window.chrome.webview.hostObjects.nativeHost.requestDataset('sales-demo');
+  const result = await window.chrome.webview.hostObjects.nativeHost.requestDataset(getDatasetId());
   setStatus(`Host object ack: ${result}`);
+}
+
+function setupClientErrorLogging() {
+  window.addEventListener('error', (event) => {
+    const where = event.filename
+      ? `${event.filename}:${event.lineno ?? 0}:${event.colno ?? 0}`
+      : 'unknown';
+    const detail = `${event.message || 'Unknown window error'} @ ${where}${event.error?.stack ? `\n${event.error.stack}` : ''}`;
+    logToHost('error', 'Window', detail);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    logToHost('error', 'Promise', String(event.reason ?? 'Unhandled rejection'));
+  });
 }
 
 document.getElementById('btn-request').addEventListener('click', requestViaHostObject);
 document.getElementById('btn-chart-mode').addEventListener('click', toggleChartMode);
 document.getElementById('btn-write').addEventListener('click', writePingBuffer);
+document.getElementById('btn-materialize-summary')?.addEventListener('click', materializeSummaryTable);
 
 setupSharedBufferListener();
 setupWebMessageListener();
@@ -2399,6 +3788,8 @@ setupGridPanelToggle();
 setupChartAxisControls();
 setupChartSetupControls();
 setupSheetPickerControls();
+setupProjectPickers();
+setupClientErrorLogging();
 applyEmptyDatasetUi();
 renderEmptyChart();
 updateChartModeUi();

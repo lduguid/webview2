@@ -29,7 +29,7 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
-    <UseDebugLibraries>true</UseDebugLibraries>
+    <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
@@ -42,7 +42,7 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
-    <UseDebugLibraries>true</UseDebugLibraries>
+    <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
@@ -72,21 +72,29 @@
   <PropertyGroup>
     <OpenXlsxRoot>$(ProjectDir)third_party\OpenXLSX</OpenXlsxRoot>
     <OpenXlsxIncludeDirs>$(OpenXlsxRoot);$(OpenXlsxRoot)\OpenXLSX\headers;$(OpenXlsxRoot)\build\OpenXLSX;$(OpenXlsxRoot)\build\_deps\nowide_fetch-src\include</OpenXlsxIncludeDirs>
+    <DuckDbRoot>$(ProjectDir)third_party\duckdb-src</DuckDbRoot>
+    <DuckDbBuildDir>$(DuckDbRoot)\build-release</DuckDbBuildDir>
+    <DuckDbIncludeDirs>$(DuckDbRoot)\src\include;$(DuckDbRoot)\third_party\fmt\include</DuckDbIncludeDirs>
+    <!-- Third-party DuckDB is always built Release; app Debug/Release both link the same lib -->
+    <DuckDbLib>$(DuckDbBuildDir)\src\Release\duckdb_static.lib</DuckDbLib>
+    <DuckDbLibDirs>$(DuckDbBuildDir)\src\Release;$(DuckDbBuildDir)\third_party\fmt\Release;$(DuckDbBuildDir)\third_party\fsst\Release;$(DuckDbBuildDir)\third_party\libpg_query\Release;$(DuckDbBuildDir)\third_party\re2\Release;$(DuckDbBuildDir)\third_party\miniz\Release;$(DuckDbBuildDir)\third_party\utf8proc\Release;$(DuckDbBuildDir)\third_party\hyperloglog\Release;$(DuckDbBuildDir)\third_party\fastpforlib\Release;$(DuckDbBuildDir)\third_party\skiplist\Release;$(DuckDbBuildDir)\third_party\mbedtls\Release;$(DuckDbBuildDir)\third_party\yyjson\Release;$(DuckDbBuildDir)\third_party\zstd\Release;$(DuckDbBuildDir)\extension\core_functions\Release</DuckDbLibDirs>
+    <DuckDbDeps>$(DuckDbLib);duckdb_utf8proc.lib;duckdb_fmt.lib;duckdb_fsst.lib;duckdb_pg_query.lib;duckdb_re2.lib;duckdb_miniz.lib;duckdb_hyperloglog.lib;duckdb_fastpforlib.lib;duckdb_skiplistlib.lib;duckdb_mbedtls.lib;duckdb_yyjson.lib;duckdb_zstd.lib;core_functions_extension.lib</DuckDbDeps>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;OPENXLSX_STATIC_DEFINE;DUCKDB_STATIC_BUILD;_ITERATOR_DEBUG_LEVEL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);$(DuckDbIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>OpenXLSXd.lib;miniz.lib;pugixml.lib;nowide.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Release;$(DuckDbLibDirs);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>OpenXLSX.lib;miniz.lib;pugixml.lib;nowide.lib;$(DuckDbDeps);ws2_32.lib;rpcrt4.lib;bcrypt.lib;rstrtmgr.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -95,32 +103,33 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;DUCKDB_STATIC_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);$(DuckDbIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>OpenXLSX.lib;miniz.lib;pugixml.lib;nowide.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Release;$(DuckDbLibDirs);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>OpenXLSX.lib;miniz.lib;pugixml.lib;nowide.lib;$(DuckDbDeps);ws2_32.lib;rpcrt4.lib;bcrypt.lib;rstrtmgr.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_WINDOWS;OPENXLSX_STATIC_DEFINE;DUCKDB_STATIC_BUILD;_ITERATOR_DEBUG_LEVEL=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);$(DuckDbIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>OpenXLSXd.lib;miniz.lib;pugixml.lib;nowide.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Release;$(DuckDbLibDirs);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>OpenXLSX.lib;miniz.lib;pugixml.lib;nowide.lib;$(DuckDbDeps);ws2_32.lib;rpcrt4.lib;bcrypt.lib;rstrtmgr.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -129,42 +138,55 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_WINDOWS;OPENXLSX_STATIC_DEFINE;DUCKDB_STATIC_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(OpenXlsxIncludeDirs);$(DuckDbIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>OpenXLSX.lib;miniz.lib;pugixml.lib;nowide.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(OpenXlsxRoot)\build\output\Release;$(DuckDbLibDirs);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>OpenXLSX.lib;miniz.lib;pugixml.lib;nowide.lib;$(DuckDbDeps);ws2_32.lib;rpcrt4.lib;bcrypt.lib;rstrtmgr.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\Aggregate.cpp" />
+    <ClCompile Include="src\AppLog.cpp" />
     <ClCompile Include="src\AppWindow.cpp" />
     <ClCompile Include="src\ColumnarFormat.cpp" />
     <ClCompile Include="src\ColumnTable.cpp" />
+    <ClCompile Include="src\DataCatalog.cpp" />
     <ClCompile Include="src\DataChannel.cpp" />
     <ClCompile Include="src\DatasetStore.cpp" />
+    <ClCompile Include="src\DefaultOverlayBuilder.cpp" />
     <ClCompile Include="src\DelimitedImporter.cpp" />
     <ClCompile Include="src\Downsample.cpp" />
+    <ClCompile Include="src\DuckDbStore.cpp" />
     <ClCompile Include="src\HostBridge.cpp" />
     <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\ProjectModel.cpp" />
+    <ClCompile Include="src\SchemaOverlay.cpp" />
     <ClCompile Include="src\XlsxImporter.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Aggregate.h" />
+    <ClInclude Include="src\AppLog.h" />
     <ClInclude Include="src\AppWindow.h" />
     <ClInclude Include="src\ColumnarFormat.h" />
     <ClInclude Include="src\ColumnTable.h" />
+    <ClInclude Include="src\DataCatalog.h" />
     <ClInclude Include="src\DataChannel.h" />
     <ClInclude Include="src\DatasetImporter.h" />
     <ClInclude Include="src\DatasetStore.h" />
+    <ClInclude Include="src\DefaultOverlayBuilder.h" />
     <ClInclude Include="src\DelimitedImporter.h" />
     <ClInclude Include="src\Downsample.h" />
+    <ClInclude Include="src\DuckDbStore.h" />
     <ClInclude Include="src\HostBridge.h" />
+    <ClInclude Include="src\ProjectModel.h" />
+    <ClInclude Include="src\RawImportData.h" />
+    <ClInclude Include="src\SchemaOverlay.h" />
     <ClInclude Include="src\XlsxImporter.h" />
   </ItemGroup>
   <ItemGroup>
@@ -173,12 +195,21 @@
     <None Include="vcpkg.json" />
     <None Include="www\**\*.*" />
   </ItemGroup>
+  <Target Name="EnsureDuckDbBuilt" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <DuckDbCmakeConfig>Release</DuckDbCmakeConfig>
+    </PropertyGroup>
+    <Message Importance="high" Text="Checking DuckDB (Release) at $(DuckDbLib)" Condition="!Exists('$(DuckDbLib)')" />
+    <Exec Condition="!Exists('$(DuckDbBuildDir)\CMakeCache.txt')"
+          Command="cmake -S &quot;$(DuckDbRoot)&quot; -B &quot;$(DuckDbBuildDir)&quot; -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DEXTENSION_STATIC_BUILD=ON -DBUILD_UNITTESTS=OFF -DBUILD_SHELL=OFF -DDISABLE_BUILTIN_EXTENSIONS=ON -DENABLE_EXTENSION_AUTOLOADING=OFF -DENABLE_EXTENSION_AUTOINSTALL=OFF" />
+    <Exec Condition="!Exists('$(DuckDbLib)')"
+          Command="cmake --build &quot;$(DuckDbBuildDir)&quot; --config Release --target duckdb_static -j 8" />
+  </Target>
   <Target Name="EnsureOpenXlsxBuilt" BeforeTargets="PrepareForBuild">
     <PropertyGroup>
-      <OpenXlsxLib Condition="'$(Configuration)'=='Debug'">$(OpenXlsxRoot)\build\output\Debug\OpenXLSXd.lib</OpenXlsxLib>
-      <OpenXlsxLib Condition="'$(Configuration)'!='Debug'">$(OpenXlsxRoot)\build\output\Release\OpenXLSX.lib</OpenXlsxLib>
-      <OpenXlsxCmakeConfig Condition="'$(Configuration)'=='Debug'">Debug</OpenXlsxCmakeConfig>
-      <OpenXlsxCmakeConfig Condition="'$(Configuration)'!='Debug'">Release</OpenXlsxCmakeConfig>
+      <!-- Third-party OpenXLSX is always built Release; app Debug/Release both link the same lib -->
+      <OpenXlsxLib>$(OpenXlsxRoot)\build\output\Release\OpenXLSX.lib</OpenXlsxLib>
+      <OpenXlsxCmakeConfig>Release</OpenXlsxCmakeConfig>
     </PropertyGroup>
     <Message Importance="high" Text="Checking OpenXLSX at $(OpenXlsxLib)" Condition="!Exists('$(OpenXlsxLib)')" />
     <Exec Condition="!Exists('$(OpenXlsxRoot)\build\CMakeCache.txt')"

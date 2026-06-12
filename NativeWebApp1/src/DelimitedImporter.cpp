@@ -174,6 +174,40 @@ double ExcelSerialToMs(double serial) {
     return (serial - 25569.0) * 86400000.0;
 }
 
+void BuildRawFromRows(const std::vector<std::vector<std::string>>& rows, RawImportData& data) {
+    if (rows.size() < 2) {
+        throw std::runtime_error("File has no data rows");
+    }
+
+    const std::vector<std::string>& headerRow = rows[0];
+    if (headerRow.empty()) {
+        throw std::runtime_error("Header row is empty");
+    }
+
+    size_t columnCount = headerRow.size();
+    for (const auto& row : rows) {
+        columnCount = (std::max)(columnCount, row.size());
+    }
+
+    data.headers.clear();
+    data.headers.reserve(columnCount);
+    for (size_t col = 0; col < columnCount; ++col) {
+        data.headers.push_back(col < headerRow.size() ? SanitizeHeader(headerRow[col], col)
+                                                      : ("column_" + std::to_string(col + 1)));
+    }
+
+    data.rows.clear();
+    data.rows.reserve(rows.size() - 1);
+    for (size_t row = 1; row < rows.size(); ++row) {
+        const auto& dataRow = rows[row];
+        std::vector<std::string> normalized(columnCount);
+        for (size_t col = 0; col < columnCount; ++col) {
+            normalized[col] = col < dataRow.size() ? dataRow[col] : std::string{};
+        }
+        data.rows.push_back(std::move(normalized));
+    }
+}
+
 void BuildTableFromRows(const std::vector<std::vector<std::string>>& rows, ColumnTable& table) {
     if (rows.size() < 2) {
         throw std::runtime_error("File has no data rows");
@@ -248,6 +282,10 @@ void BuildTableFromRows(const std::vector<std::vector<std::string>>& rows, Colum
 } // namespace
 
 ImportResult ImportDelimitedFile(const std::wstring& path) {
+    return ImportRawDelimitedFile(path);
+}
+
+ImportResult ImportRawDelimitedFile(const std::wstring& path) {
     ImportResult result;
     try {
         const char delimiter = DelimiterForPath(path);
@@ -267,7 +305,7 @@ ImportResult ImportDelimitedFile(const std::wstring& path) {
             rows.push_back(std::move(fields));
         }
 
-        BuildTableFromRows(rows, result.table);
+        BuildRawFromRows(rows, result.data);
     } catch (const std::exception& ex) {
         result.error = Utf8ToWide(ex.what());
     } catch (...) {

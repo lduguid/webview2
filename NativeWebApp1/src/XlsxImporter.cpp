@@ -215,9 +215,9 @@ XlsxSheetList CollectSheets(XLWorkbook& workbook) {
     return result;
 }
 
-void ImportWorksheet(XLWorksheet& wks, ColumnTable& table);
+void ImportWorksheetRaw(XLWorksheet& wks, RawImportData& data);
 
-void ImportSelectedWorksheet(XLWorkbook& workbook, const std::wstring& sheetName, ColumnTable& table) {
+void ImportSelectedWorksheetRaw(XLWorkbook& workbook, const std::wstring& sheetName, RawImportData& data) {
     const std::string sheetUtf8 = WideToUtf8(sheetName);
     if (!workbook.sheetExists(sheetUtf8)) {
         throw std::runtime_error("Worksheet not found");
@@ -226,64 +226,35 @@ void ImportSelectedWorksheet(XLWorkbook& workbook, const std::wstring& sheetName
         throw std::runtime_error("Selected sheet is not a worksheet");
     }
     XLWorksheet wks = workbook.worksheet(sheetUtf8);
-    ImportWorksheet(wks, table);
+    ImportWorksheetRaw(wks, data);
 }
 
-void ImportWorksheet(XLWorksheet& wks, ColumnTable& table) {
+void ImportWorksheetRaw(XLWorksheet& wks, RawImportData& data) {
     const uint32_t lastRow = wks.rowCount();
     const uint32_t lastCol = wks.columnCount();
     if (lastRow < 2 || lastCol < 1) {
         throw std::runtime_error("Worksheet has no data rows");
     }
 
-    std::vector<std::string> headers;
-    headers.reserve(lastCol);
+    data.headers.clear();
+    data.headers.reserve(lastCol);
     for (uint32_t col = 1; col <= lastCol; ++col) {
-        headers.push_back(SanitizeHeader(CellAsString(wks.cell(1, col).value()), col - 1));
+        data.headers.push_back(SanitizeHeader(CellAsString(wks.cell(1, col).value()), col - 1));
     }
 
-    std::vector<ColumnInference> inferences;
-    inferences.reserve(lastCol);
-    for (uint32_t col = 1; col <= lastCol; ++col) {
-        inferences.push_back(InferColumn(wks, col, 2, lastRow));
-    }
-
-    for (uint32_t col = 0; col < lastCol; ++col) {
-        const auto& inf = inferences[col];
-        if (inf.kind == InferredKind::Utf8) {
-            table.AddColumn(headers[col], ColumnType::Utf8, false);
-        } else {
-            table.AddColumn(headers[col], ColumnType::F64, inf.kind == InferredKind::Datetime);
-        }
-    }
-
-    const size_t dataRows = lastRow >= 2 ? lastRow - 1 : 0;
-    table.ReserveRows(dataRows);
-
+    data.rows.clear();
+    data.rows.reserve(lastRow - 1);
     for (uint32_t row = 2; row <= lastRow; ++row) {
+        std::vector<std::string> rowValues;
+        rowValues.reserve(lastCol);
         for (uint32_t col = 1; col <= lastCol; ++col) {
-            const size_t colIndex = col - 1;
-            const XLCellValue value = wks.cell(row, col).value();
-            const auto& inf = inferences[colIndex];
-
-            if (inf.kind == InferredKind::Utf8) {
-                table.PushUtf8(colIndex, CellAsString(value));
-                continue;
-            }
-
-            double number = 0.0;
-            if (TryReadDouble(value, number)) {
-                if (inf.kind == InferredKind::Datetime) {
-                    table.PushF64(colIndex, ExcelSerialToMs(number));
-                } else {
-                    table.PushF64(colIndex, number);
-                }
-            } else {
-                table.PushF64(colIndex, std::numeric_limits<double>::quiet_NaN());
-            }
+            rowValues.push_back(CellAsString(wks.cell(row, col).value()));
         }
+        data.rows.push_back(std::move(rowValues));
     }
 }
+
+void ImportWorksheet(XLWorksheet& wks, ColumnTable& table);
 
 } // namespace
 
@@ -304,12 +275,16 @@ XlsxSheetList ListXlsxSheets(const std::wstring& path) {
 }
 
 ImportResult ImportXlsxFile(const std::wstring& path, const std::wstring& sheetName) {
+    return ImportRawXlsxFile(path, sheetName);
+}
+
+ImportResult ImportRawXlsxFile(const std::wstring& path, const std::wstring& sheetName) {
     ImportResult result;
     SequentialIdsGuard idsGuard;
     try {
         OpenWorkbook(WidePathToUtf8(path), [&](XLDocument& doc) {
             XLWorkbook workbook = doc.workbook();
-            ImportSelectedWorksheet(workbook, sheetName, result.table);
+            ImportSelectedWorksheetRaw(workbook, sheetName, result.data);
         });
     } catch (const std::exception& ex) {
         result.error = std::wstring(ex.what(), ex.what() + std::strlen(ex.what()));
@@ -333,7 +308,7 @@ ImportResult ImportXlsxFile(const std::wstring& path, uint16_t sheetIndex) {
             if (nameIndex >= names.size()) {
                 throw std::runtime_error("Worksheet index out of range");
             }
-            ImportSelectedWorksheet(workbook, Utf8ToWide(names[nameIndex]), result.table);
+            ImportSelectedWorksheetRaw(workbook, Utf8ToWide(names[nameIndex]), result.data);
         });
     } catch (const std::exception& ex) {
         result.error = std::wstring(ex.what(), ex.what() + std::strlen(ex.what()));
@@ -369,7 +344,7 @@ XlsxOpenJobResult OpenXlsxWorkbook(const std::wstring& path, const std::wstring&
             if (!selectedSheet.empty()) {
                 outcome.importCompleted = true;
                 try {
-                    ImportSelectedWorksheet(workbook, selectedSheet, outcome.import.table);
+                    ImportSelectedWorksheetRaw(workbook, selectedSheet, outcome.import.data);
                 } catch (const std::exception& ex) {
                     outcome.import.error = std::wstring(ex.what(), ex.what() + std::strlen(ex.what()));
                 } catch (...) {

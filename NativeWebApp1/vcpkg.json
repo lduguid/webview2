@@ -2,6 +2,7 @@
   "name": "nativewebapp1",
   "version-string": "0.1.0",
   "dependencies": [
+    "duckdb",
     "openxlsx"
   ]
 }

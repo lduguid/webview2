@@ -1,6 +1,8 @@
 #include "AppWindow.h"
 
+#include "AppLog.h"
 #include "DelimitedImporter.h"
+#include "SchemaOverlay.h"
 #include "XlsxImporter.h"
 
 #include <Shlwapi.h>
@@ -48,6 +50,44 @@ std::wstring EscapeJson(const std::wstring& s) {
         }
     }
     return out;
+}
+
+std::string WideToUtf8(const std::wstring& text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int byteCount =
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (byteCount <= 0) {
+        return {};
+    }
+    std::string out(static_cast<size_t>(byteCount), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), out.data(), byteCount, nullptr,
+                        nullptr);
+    return out;
+}
+
+std::wstring NormalizeWebViewMessage(std::wstring message) {
+    if (message.size() >= 2 && message.front() == L'"' && message.back() == L'"') {
+        std::wstring unescaped;
+        unescaped.reserve(message.size());
+        for (size_t i = 1; i + 1 < message.size(); ++i) {
+            const wchar_t c = message[i];
+            if (c == L'\\' && i + 1 < message.size() - 1) {
+                const wchar_t next = message[i + 1];
+                if (next == L'"' || next == L'\\' || next == L'/') {
+                    unescaped += next;
+                    ++i;
+                    continue;
+                }
+            }
+            unescaped += c;
+        }
+        if (!unescaped.empty() && unescaped.front() == L'{') {
+            return unescaped;
+        }
+    }
+    return message;
 }
 
 std::wstring FindImportedSheetName(const XlsxSheetList& sheets) {
@@ -170,6 +210,18 @@ LRESULT AppWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             OnFileOpen();
             return 0;
         }
+        if (commandId == IDM_FILE_SAVE_PROJECT) {
+            OnFileSaveProject();
+            return 0;
+        }
+        if (commandId == IDM_FILE_OPEN_PROJECT) {
+            OnFileOpenProject();
+            return 0;
+        }
+        if (commandId == IDM_FILE_IMPORT_RESULT) {
+            OnFileImportResult();
+            return 0;
+        }
         if (commandId == IDM_FILE_EXIT) {
             DestroyWindow(hwnd);
             return 0;
@@ -284,31 +336,33 @@ void AppWindow::InitializeWebView() {
                                         }
                                     }
 
-                                    m_dataChannel.Initialize(m_environment, m_webview, &m_dataset);
+                                    m_dataChannel.Initialize(m_environment, m_webview, &m_catalog);
 
                                     m_webview->add_WebMessageReceived(
                                         Microsoft::WRL::Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                                             [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
                                                 LPWSTR messageRaw = nullptr;
-                                                if (SUCCEEDED(args->TryGetWebMessageAsString(&messageRaw)) && messageRaw) {
-                                                    const std::wstring message = messageRaw;
+                                                std::wstring message;
+                                                // JS uses postMessage(JSON.stringify(...)); prefer the raw string.
+                                                if (SUCCEEDED(args->TryGetWebMessageAsString(&messageRaw)) &&
+                                                    messageRaw) {
+                                                    message = messageRaw;
                                                     CoTaskMemFree(messageRaw);
-                                                    if (message.find(L"\"op\":\"importXlsxSheet\"") != std::wstring::npos) {
-                                                        HandleImportXlsxSheetMessage(message);
-                                                        return S_OK;
-                                                    }
-                                                    m_dataChannel.OnWebMessage(message);
+                                                } else if (SUCCEEDED(args->get_WebMessageAsJson(&messageRaw)) &&
+                                                           messageRaw) {
+                                                    message = messageRaw;
+                                                    CoTaskMemFree(messageRaw);
+                                                } else {
+                                                    AppLog::Warn("AppWindow", "WebMessageReceived but message unreadable");
                                                     return S_OK;
                                                 }
-                                                if (SUCCEEDED(args->get_WebMessageAsJson(&messageRaw)) && messageRaw) {
-                                                    const std::wstring message = messageRaw;
-                                                    CoTaskMemFree(messageRaw);
-                                                    if (message.find(L"\"op\":\"importXlsxSheet\"") != std::wstring::npos) {
-                                                        HandleImportXlsxSheetMessage(message);
-                                                        return S_OK;
-                                                    }
-                                                    m_dataChannel.OnWebMessage(message);
+                                                message = NormalizeWebViewMessage(std::move(message));
+                                                if (message.find(L"\"op\":\"importXlsxSheet\"") != std::wstring::npos ||
+                                                    message.find(L"\"op\": \"importXlsxSheet\"") != std::wstring::npos) {
+                                                    HandleImportXlsxSheetMessage(message);
+                                                    return S_OK;
                                                 }
+                                                m_dataChannel.OnWebMessage(message);
                                                 return S_OK;
                                             })
                                             .Get(),
@@ -323,6 +377,7 @@ void AppWindow::InitializeWebView() {
             .Get());
 
     if (FAILED(hr)) {
+        AppLog::Error("AppWindow", "CreateCoreWebView2EnvironmentWithOptions failed");
         throw std::runtime_error("CreateCoreWebView2EnvironmentWithOptions failed");
     }
 }
@@ -339,7 +394,10 @@ void AppWindow::ResizeWebView() {
 void AppWindow::CreateMainMenu() {
     HMENU menuBar = CreateMenu();
     HMENU fileMenu = CreatePopupMenu();
-    AppendMenuW(fileMenu, MF_STRING, IDM_FILE_OPEN, L"Open...\tCtrl+O");
+    AppendMenuW(fileMenu, MF_STRING, IDM_FILE_OPEN, L"Open Data...\tCtrl+O");
+    AppendMenuW(fileMenu, MF_STRING, IDM_FILE_IMPORT_RESULT, L"Import Result...");
+    AppendMenuW(fileMenu, MF_STRING, IDM_FILE_OPEN_PROJECT, L"Open Project...");
+    AppendMenuW(fileMenu, MF_STRING, IDM_FILE_SAVE_PROJECT, L"Save Project...");
     AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(fileMenu, MF_STRING, IDM_FILE_EXIT, L"E&xit");
     AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(fileMenu), L"&File");
@@ -347,6 +405,9 @@ void AppWindow::CreateMainMenu() {
 }
 
 void AppWindow::PostImportStatus(const std::wstring& state, const std::wstring& detail) {
+    if (state == L"error") {
+        AppLog::Error("Import", WideToUtf8(detail));
+    }
     if (!m_webview) {
         return;
     }
@@ -368,6 +429,25 @@ void AppWindow::PostXlsxSheets(const std::wstring& path, const XlsxSheetList& sh
         const auto& sheet = sheets.sheets[i];
         ss << L"{\"index\":" << sheet.index << L",\"name\":\"" << EscapeJson(sheet.name) << L"\",\"type\":\""
            << EscapeJson(sheet.type) << L"\",\"importable\":" << (sheet.importable ? L"true" : L"false") << L"}";
+    }
+    ss << L"]}";
+    m_webview->PostWebMessageAsJson(ss.str().c_str());
+}
+
+void AppWindow::PostImportResultReady(const TableAsset& asset, const std::wstring& path,
+                                      const std::vector<std::string>& headers) {
+    if (!m_webview) {
+        return;
+    }
+    std::wstringstream ss;
+    ss << L"{\"op\":\"importResultReady\",\"tableId\":\""
+       << EscapeJson(std::wstring(asset.id.begin(), asset.id.end())) << L"\",\"path\":\"" << EscapeJson(path)
+       << L"\",\"headers\":[";
+    for (size_t i = 0; i < headers.size(); ++i) {
+        if (i > 0) {
+            ss << L",";
+        }
+        ss << L"\"" << EscapeJson(std::wstring(headers[i].begin(), headers[i].end())) << L"\"";
     }
     ss << L"]}";
     m_webview->PostWebMessageAsJson(ss.str().c_str());
@@ -395,6 +475,117 @@ void AppWindow::OnFileOpen() {
             PWSTR path = nullptr;
             if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
                 BeginFileImport(path);
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+}
+
+void AppWindow::OnFileSaveProject() {
+    IFileSaveDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+        return;
+    }
+
+    COMDLG_FILTERSPEC filter[] = {{L"Native Web Project", L"*.nwproj"}};
+    dialog->SetFileTypes(1, filter);
+    dialog->SetDefaultExtension(L"nwproj");
+    dialog->SetTitle(L"Save project");
+
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                std::wstring projectPath = path;
+                if (projectPath.size() < 7 || projectPath.substr(projectPath.size() - 7) != L".nwproj") {
+                    projectPath += L".nwproj";
+                }
+                if (!m_catalog.SaveProject(projectPath)) {
+                    PostImportStatus(L"error", L"Failed to save project");
+                } else {
+                    PostImportStatus(L"done", L"Project saved");
+                }
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+}
+
+void AppWindow::OnFileOpenProject() {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+        return;
+    }
+
+    COMDLG_FILTERSPEC filter[] = {{L"Native Web Project", L"*.nwproj"}};
+    dialog->SetFileTypes(1, filter);
+    dialog->SetDefaultExtension(L"nwproj");
+    dialog->SetTitle(L"Open project");
+
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                if (!m_catalog.LoadProject(path)) {
+                    PostImportStatus(L"error", L"Failed to open project");
+                } else if (m_webview) {
+                    m_dataChannel.PublishDataset(
+                        std::wstring(m_catalog.DefaultTableId().begin(), m_catalog.DefaultTableId().end()));
+                    PostImportStatus(L"done", L"Project opened");
+                }
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+}
+
+void AppWindow::OnFileImportResult() {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+        return;
+    }
+
+    COMDLG_FILTERSPEC filter[] = {
+        {L"Spreadsheet and data files", L"*.xlsx;*.csv;*.tsv;*.txt;*.tab"},
+        {L"Excel Workbook", L"*.xlsx"},
+        {L"CSV (comma-separated)", L"*.csv"},
+    };
+    dialog->SetFileTypes(static_cast<UINT>(std::size(filter)), filter);
+    dialog->SetTitle(L"Import external result file");
+
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                const std::wstring filePath = path;
+                std::thread([hwnd = m_hwnd, filePath]() {
+                    ImportJobResult* job = new ImportJobResult{};
+                    job->path = filePath;
+                    try {
+                        ImportResult imported;
+                        if (ClassifyImportPath(filePath) == ImportFileKind::Xlsx) {
+                            imported = ImportRawXlsxFile(filePath, L"");
+                        } else {
+                            imported = ImportRawDelimitedFile(filePath);
+                        }
+                        job->result = std::move(imported);
+                        if (job->result.ok()) {
+                            job->sheetName = L"__result__";
+                        }
+                    } catch (const std::exception& ex) {
+                        job->result.error = std::wstring(ex.what(), ex.what() + std::strlen(ex.what()));
+                    }
+                    PostMessageW(hwnd, WM_APP_IMPORT_DONE, 0, reinterpret_cast<LPARAM>(job));
+                }).detach();
                 CoTaskMemFree(path);
             }
             item->Release();
@@ -515,10 +706,27 @@ void AppWindow::OnImportComplete(ImportResult result, const std::wstring& path, 
         return;
     }
 
-    m_dataset.SetTable(std::move(result.table));
-    if (m_webview) {
-        m_dataChannel.PublishDataset(DatasetStore::kDefaultId);
-        const std::wstring detail = sheetName.empty() ? path : (path + L" · " + sheetName);
-        PostImportStatus(L"done", detail);
+    try {
+        if (sheetName == L"__result__") {
+            TableAsset& asset = m_catalog.ImportResultFile(result.data, path);
+            if (m_webview) {
+                m_dataChannel.PostProjectInfo();
+                m_dataChannel.PublishDataset(std::wstring(asset.id.begin(), asset.id.end()));
+                PostImportResultReady(asset, path, result.data.headers);
+                PostImportStatus(L"done", path + L" — choose source link");
+            }
+            return;
+        }
+
+        TableAsset& asset = m_catalog.ImportSource(result.data, path, sheetName);
+        if (m_webview) {
+            m_dataChannel.PublishDataset(std::wstring(asset.id.begin(), asset.id.end()));
+            const std::wstring detail = sheetName.empty() ? path : (path + L" · " + sheetName);
+            PostImportStatus(L"done", detail + L" · " + std::wstring(asset.id.begin(), asset.id.end()));
+        }
+    } catch (const std::exception& ex) {
+        PostImportStatus(L"error", std::wstring(ex.what(), ex.what() + std::strlen(ex.what())));
+    } catch (...) {
+        PostImportStatus(L"error", L"Import failed");
     }
 }

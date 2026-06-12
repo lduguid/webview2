@@ -424,6 +424,10 @@ FodyWeavers.xsd
 # OpenXLSX vendored build output (sources live under third_party/OpenXLSX)
 NativeWebApp1/third_party/OpenXLSX/build/
 
+# DuckDB vendored build output (sources live under third_party/duckdb-src)
+NativeWebApp1/third_party/duckdb-src/build/
+NativeWebApp1/third_party/duckdb-src/build-release/
+
 # Windows Installer files from build outputs
 *.cab
 *.msi

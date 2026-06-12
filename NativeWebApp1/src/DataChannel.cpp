@@ -1,12 +1,15 @@
 #include "DataChannel.h"
 
 #include "Aggregate.h"
+#include "AppLog.h"
 #include "ColumnarFormat.h"
 #include "Downsample.h"
+#include "SchemaOverlay.h"
 
 #include <windows.h>
 
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <stdexcept>
 
@@ -123,20 +126,34 @@ std::string ReadUtf8Cell(const ColumnTable& table, int columnIndex, size_t rowIn
 }
 
 std::wstring ReadJsonString(const std::wstring& json, const wchar_t* key) {
-    const std::wstring token = std::wstring(L"\"") + key + L"\":\"";
-    const size_t pos = json.find(token);
+    const std::wstring keyToken = std::wstring(L"\"") + key + L"\"";
+    size_t pos = json.find(keyToken);
     if (pos == std::wstring::npos) {
         return {};
     }
-    size_t i = pos + token.size();
+    pos += keyToken.size();
+    while (pos < json.size() && (json[pos] == L' ' || json[pos] == L'\t' || json[pos] == L'\n' || json[pos] == L'\r')) {
+        ++pos;
+    }
+    if (pos >= json.size() || json[pos] != L':') {
+        return {};
+    }
+    ++pos;
+    while (pos < json.size() && (json[pos] == L' ' || json[pos] == L'\t' || json[pos] == L'\n' || json[pos] == L'\r')) {
+        ++pos;
+    }
+    if (pos >= json.size() || json[pos] != L'"') {
+        return {};
+    }
+    ++pos;
     std::wstring out;
-    while (i < json.size()) {
-        const wchar_t c = json[i];
-        if (c == L'\\' && i + 1 < json.size()) {
-            const wchar_t next = json[i + 1];
+    while (pos < json.size()) {
+        const wchar_t c = json[pos];
+        if (c == L'\\' && pos + 1 < json.size()) {
+            const wchar_t next = json[pos + 1];
             if (next == L'\\' || next == L'"') {
                 out += next;
-                i += 2;
+                pos += 2;
                 continue;
             }
         }
@@ -144,9 +161,76 @@ std::wstring ReadJsonString(const std::wstring& json, const wchar_t* key) {
             break;
         }
         out += c;
-        ++i;
+        ++pos;
     }
     return out;
+}
+
+std::wstring ReadJsonOp(const std::wstring& json) {
+    return ReadJsonString(json, L"op");
+}
+
+std::wstring JoinSpecSummaryJson(const JoinSpec& spec) {
+    std::wstringstream ss;
+    ss << L"{\"strategy\":\"" << EscapeJson(Utf8ToWide(DataCatalog::JoinStrategyToString(spec.strategy))) << L"\"";
+    if (spec.strategy == JoinStrategy::ColumnMatch && !spec.columns.empty()) {
+        ss << L",\"resultJoinColumn\":\"" << EscapeJson(Utf8ToWide(spec.columns.front().first)) << L"\""
+           << L",\"sourceJoinColumn\":\"" << EscapeJson(Utf8ToWide(spec.columns.front().second)) << L"\"";
+    } else if (spec.strategy == JoinStrategy::SourceRowId) {
+        ss << L",\"resultColumn\":\"" << EscapeJson(Utf8ToWide(spec.resultColumn)) << L"\""
+           << L",\"sourceColumn\":\"" << EscapeJson(Utf8ToWide(spec.sourceColumn)) << L"\"";
+    }
+    ss << L"}";
+    return ss.str();
+}
+
+JoinSpec ParseJoinSpecFromWeb(const std::wstring& json) {
+    JoinSpec spec{};
+    const std::wstring strategy = ReadJsonString(json, L"strategy");
+    spec.strategy = DataCatalog::JoinStrategyFromString(
+        ToUtf8(strategy.empty() ? L"column_match" : strategy));
+    if (spec.strategy == JoinStrategy::ColumnMatch) {
+        const std::wstring resultCol = ReadJsonString(json, L"resultJoinColumn");
+        const std::wstring sourceCol = ReadJsonString(json, L"sourceJoinColumn");
+        if (!resultCol.empty() && !sourceCol.empty()) {
+            spec.columns.emplace_back(ToUtf8(resultCol), ToUtf8(sourceCol));
+        }
+    } else if (spec.strategy == JoinStrategy::SourceRowId) {
+        spec.resultColumn = ToUtf8(ReadJsonString(json, L"resultColumn"));
+        spec.sourceColumn = ToUtf8(ReadJsonString(json, L"sourceColumn"));
+        if (spec.sourceColumn.empty()) {
+            spec.sourceColumn = "_row_id";
+        }
+    }
+    return spec;
+}
+
+std::wstring BuildJoinKeysProposedJson(const std::string& resultTableId, const std::string& sourceTableId,
+                                       const JoinKeyProposals& proposals) {
+    std::wstringstream ss;
+    ss << L"{\"op\":\"joinKeysProposed\",\"resultTableId\":\"" << EscapeJson(Utf8ToWide(resultTableId))
+       << L"\",\"sourceTableId\":\"" << EscapeJson(Utf8ToWide(sourceTableId)) << L"\",\"recommended\":"
+       << JoinSpecSummaryJson(proposals.recommended) << L",\"proposals\":[";
+    for (size_t i = 0; i < proposals.proposals.size(); ++i) {
+        if (i > 0) {
+            ss << L",";
+        }
+        const auto& proposal = proposals.proposals[i];
+        ss << L"{\"score\":" << proposal.score << L",\"label\":\"" << EscapeJson(Utf8ToWide(proposal.label))
+           << L"\",\"strategy\":\""
+           << EscapeJson(Utf8ToWide(DataCatalog::JoinStrategyToString(proposal.spec.strategy))) << L"\"";
+        if (proposal.spec.strategy == JoinStrategy::ColumnMatch && !proposal.spec.columns.empty()) {
+            ss << L",\"resultJoinColumn\":\"" << EscapeJson(Utf8ToWide(proposal.spec.columns.front().first))
+               << L"\",\"sourceJoinColumn\":\"" << EscapeJson(Utf8ToWide(proposal.spec.columns.front().second))
+               << L"\"";
+        } else if (proposal.spec.strategy == JoinStrategy::SourceRowId) {
+            ss << L",\"resultColumn\":\"" << EscapeJson(Utf8ToWide(proposal.spec.resultColumn)) << L"\""
+               << L",\"sourceColumn\":\"" << EscapeJson(Utf8ToWide(proposal.spec.sourceColumn)) << L"\"";
+        }
+        ss << L"}";
+    }
+    ss << L"]}";
+    return ss.str();
 }
 
 std::vector<std::string> ReadJsonStringArray(const std::wstring& json, const wchar_t* key) {
@@ -194,6 +278,20 @@ std::vector<std::string> ReadJsonStringArray(const std::wstring& json, const wch
         }
     }
     return out;
+}
+
+void ApplyOverlayColumnEdit(OverlayColumnSpec& col, const std::string& columnType, bool isDatetime) {
+    if (!columnType.empty()) {
+        col.type = OverlayColumnTypeFromString(columnType);
+    }
+    col.isDatetime = isDatetime;
+    if (col.type == OverlayColumnType::F64) {
+        col.expr = "TRY_CAST(" + EscapeSqlIdentifier(col.physical) + " AS DOUBLE)";
+    } else if (col.type == OverlayColumnType::I32) {
+        col.expr = "TRY_CAST(" + EscapeSqlIdentifier(col.physical) + " AS INTEGER)";
+    } else {
+        col.expr = EscapeSqlIdentifier(col.physical);
+    }
 }
 
 bool ReadJsonBool(const std::wstring& json, const wchar_t* key, bool defaultValue) {
@@ -261,6 +359,11 @@ ChartRequest ParseChartRequest(const std::wstring& json) {
 
     req.transposeHeaders = ReadJsonBool(json, L"transposeHeaders", true);
 
+    const std::wstring overlayId = ReadJsonString(json, L"overlayId");
+    if (!overlayId.empty()) {
+        req.overlayId = ToUtf8(overlayId);
+    }
+
     return req;
 }
 
@@ -311,13 +414,22 @@ void ResolveDefaultChartColumns(const ColumnTable& table, int& categoryCol, std:
 } // namespace
 
 void DataChannel::Initialize(Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment,
-                             Microsoft::WRL::ComPtr<ICoreWebView2> webview, DatasetStore* dataset) {
-    m_dataset = dataset;
+                             Microsoft::WRL::ComPtr<ICoreWebView2> webview, DataCatalog* catalog) {
+    m_catalog = catalog;
     if (FAILED(environment.As(&m_environment))) {
+        AppLog::Error("DataChannel", "ICoreWebView2Environment12 not available");
         throw std::runtime_error("ICoreWebView2Environment12 not available");
     }
     if (FAILED(webview.As(&m_webview))) {
+        AppLog::Error("DataChannel", "ICoreWebView2_17 not available");
         throw std::runtime_error("ICoreWebView2_17 not available");
+    }
+}
+
+void DataChannel::PostChartError(const char* context, const std::string& detail) {
+    AppLog::Error(context, detail);
+    if (m_postMessage) {
+        m_postMessage(L"{\"op\":\"chartError\",\"detail\":\"" + EscapeJson(Utf8ToWide(detail)) + L"\"}");
     }
 }
 
@@ -359,31 +471,220 @@ void DataChannel::ReleaseBuffer(PooledBuffer* slot) {
     }
 }
 
-std::wstring DataChannel::BuildDatasetInfoJson(const std::wstring& datasetId) const {
-    const ColumnTable& table = m_dataset->Table();
-    std::wstringstream ss;
-    ss << L"{\"op\":\"datasetInfo\",\"datasetId\":\"" << EscapeJson(datasetId) << L"\""
-       << L",\"rowCount\":" << table.RowCount() << L",\"columns\":[";
-
-    for (size_t i = 0; i < table.ColumnCount(); ++i) {
-        if (i > 0) {
-            ss << L",";
-        }
-        const auto& meta = table.ColumnMetaAt(i);
-        ss << L"{\"name\":\"" << EscapeJson(Utf8ToWide(meta.name)) << L"\""
-           << L",\"type\":\"" << ColumnTypeToString(meta.type) << L"\"";
-        if (meta.isDatetime) {
-            ss << L",\"semantic\":\"datetime\"";
-        }
-        ss << L"}";
+std::string DataChannel::ResolveTableId(const std::wstring& datasetId) const {
+    if (!m_catalog) {
+        return {};
     }
+    if (datasetId.empty() || datasetId == L"sales-demo") {
+        return m_catalog->DefaultTableId();
+    }
+    return ToUtf8(datasetId);
+}
+
+std::string DataChannel::ResolveOverlayId(const std::wstring& overlayId, const std::string& tableId,
+                                          const std::string& contextHint) const {
+    if (!overlayId.empty()) {
+        return ToUtf8(overlayId);
+    }
+    if (!m_catalog) {
+        return {};
+    }
+    if (const TableAsset* table = m_catalog->FindTable(tableId)) {
+        if (!contextHint.empty()) {
+            if (const SchemaOverlay* overlay = m_catalog->ResolveOverlay(*table, {}, contextHint)) {
+                return overlay->id;
+            }
+        }
+        if (tableId == m_catalog->ActiveTableId()) {
+            const std::string& activeOverlay = m_catalog->ActiveOverlayId();
+            if (!activeOverlay.empty() && m_catalog->FindOverlay(*table, activeOverlay)) {
+                return activeOverlay;
+            }
+        }
+        if (const SchemaOverlay* overlay = m_catalog->ResolveOverlay(*table, {})) {
+            return overlay->id;
+        }
+    }
+    return m_catalog->ActiveOverlayId();
+}
+
+std::string DataChannel::ResolveGridOverlayId(const std::wstring& overlayId, const std::string& tableId) const {
+    if (!m_catalog) {
+        return {};
+    }
+    const TableAsset* asset = m_catalog->FindTable(tableId);
+    if (!asset) {
+        return {};
+    }
+
+    const auto isChartOverlay = [&](const std::string& id) {
+        if (const SchemaOverlay* overlay = m_catalog->FindOverlay(*asset, id)) {
+            return overlay->context == OverlayContext::Chart;
+        }
+        return false;
+    };
+
+    if (!overlayId.empty()) {
+        const std::string requested = ToUtf8(overlayId);
+        if (!isChartOverlay(requested)) {
+            return requested;
+        }
+    } else if (tableId == m_catalog->ActiveTableId()) {
+        const std::string& activeOverlay = m_catalog->ActiveOverlayId();
+        if (!activeOverlay.empty() && !isChartOverlay(activeOverlay)) {
+            return activeOverlay;
+        }
+    }
+
+    if (const SchemaOverlay* overlay = m_catalog->ResolveOverlay(*asset, {})) {
+        return overlay->id;
+    }
+    return {};
+}
+
+ColumnTable DataChannel::LoadTable(const std::string& tableId, const std::string& overlayId,
+                                   const std::string& contextHint) const {
+    if (!m_catalog) {
+        return {};
+    }
+    const std::string resolvedOverlay = overlayId.empty() ? ResolveOverlayId(L"", tableId, contextHint) : overlayId;
+    return m_catalog->GetFullTable(tableId, resolvedOverlay);
+}
+
+std::wstring DataChannel::BuildDatasetInfoJson(const std::wstring& datasetId, const std::wstring& overlayId) const {
+    if (!m_catalog) {
+        return L"{\"op\":\"datasetInfo\",\"datasetId\":\"" + EscapeJson(datasetId) + L"\",\"rowCount\":0,\"columns\":[]}";
+    }
+
+    const std::string tableId = ResolveTableId(datasetId);
+    const TableAsset* asset = m_catalog->FindTable(tableId);
+    if (!asset) {
+        return L"{\"op\":\"datasetInfo\",\"datasetId\":\"" + EscapeJson(datasetId) + L"\",\"rowCount\":0,\"columns\":[]}";
+    }
+
+    const std::string gridOverlayId = ResolveGridOverlayId(overlayId, tableId);
+    const SchemaOverlay* overlay = m_catalog->ResolveOverlay(*asset, gridOverlayId);
+    const SchemaOverlay* chartOverlay = m_catalog->ResolveOverlay(*asset, {}, "chart");
+    std::wstringstream ss;
+    ss << L"{\"op\":\"datasetInfo\",\"datasetId\":\"" << EscapeJson(Utf8ToWide(tableId)) << L"\""
+       << L",\"overlayId\":\"" << EscapeJson(Utf8ToWide(gridOverlayId)) << L"\""
+       << L",\"displayName\":\"" << EscapeJson(Utf8ToWide(asset->displayName)) << L"\""
+       << L",\"rowCount\":" << asset->rowCount << L",\"columns\":[";
+
+    const auto appendColumns = [&](const SchemaOverlay* ovl) {
+        if (!ovl) {
+            return;
+        }
+        for (size_t i = 0; i < ovl->columns.size(); ++i) {
+            if (i > 0) {
+                ss << L",";
+            }
+            const auto& col = ovl->columns[i];
+            ss << L"{\"name\":\"" << EscapeJson(Utf8ToWide(col.logical)) << L"\""
+               << L",\"type\":\"" << ColumnTypeToString(OverlayColumnTypeToColumnType(col.type)) << L"\"";
+            if (col.isDatetime) {
+                ss << L",\"semantic\":\"datetime\"";
+            }
+            ss << L"}";
+        }
+    };
+
+    appendColumns(overlay);
+    ss << L"],\"chartColumns\":[";
+    appendColumns(chartOverlay);
     ss << L"]}";
     return ss.str();
 }
 
-void DataChannel::PostDatasetInfo(const std::wstring& datasetId) {
+void DataChannel::PostProjectInfo() {
+    if (!m_postMessage || !m_catalog) {
+        return;
+    }
+    std::wstringstream ss;
+    ss << L"{\"op\":\"projectInfo\",\"activeTableId\":\"" << EscapeJson(Utf8ToWide(m_catalog->ActiveTableId()))
+       << L"\",\"activeOverlayId\":\"" << EscapeJson(Utf8ToWide(m_catalog->ActiveOverlayId()))
+       << L"\",\"logFilePath\":\"" << EscapeJson(AppLog::FilePath()) << L"\",\"tables\":[";
+    for (size_t i = 0; i < m_catalog->Tables().size(); ++i) {
+        if (i > 0) {
+            ss << L",";
+        }
+        const auto& table = m_catalog->Tables()[i];
+        ss << L"{\"id\":\"" << EscapeJson(Utf8ToWide(table.id)) << L"\",\"displayName\":\""
+           << EscapeJson(Utf8ToWide(table.displayName)) << L"\",\"kind\":\""
+           << (table.kind == TableKind::Source   ? L"source"
+               : table.kind == TableKind::Joined ? L"joined"
+                                                 : L"result")
+           << L"\",\"joinRelationshipId\":\"" << EscapeJson(Utf8ToWide(table.joinRelationshipId))
+           << L"\",\"rowCount\":" << table.rowCount
+           << L",\"hasFileOrigin\":" << (table.hasFileOrigin ? L"true" : L"false")
+           << L",\"overlayNeedsReview\":" << (table.overlayNeedsReview ? L"true" : L"false")
+           << L",\"physicalColumns\":[";
+        for (size_t c = 0; c < table.physicalColumns.size(); ++c) {
+            if (c > 0) {
+                ss << L",";
+            }
+            ss << L"\"" << EscapeJson(Utf8ToWide(table.physicalColumns[c])) << L"\"";
+        }
+        ss << L"],\"overlays\":[";
+        for (size_t o = 0; o < table.overlays.size(); ++o) {
+            if (o > 0) {
+                ss << L",";
+            }
+            const auto& overlay = table.overlays[o];
+            ss << L"{\"id\":\"" << EscapeJson(Utf8ToWide(overlay.id)) << L"\",\"name\":\""
+               << EscapeJson(Utf8ToWide(overlay.name)) << L"\",\"context\":\""
+               << EscapeJson(Utf8ToWide(OverlayContextToString(overlay.context))) << L"\",\"isDefault\":"
+               << (overlay.isDefault ? L"true" : L"false") << L",\"columns\":[";
+            for (size_t col = 0; col < overlay.columns.size(); ++col) {
+                if (col > 0) {
+                    ss << L",";
+                }
+                const auto& spec = overlay.columns[col];
+                ss << L"{\"physical\":\"" << EscapeJson(Utf8ToWide(spec.physical)) << L"\",\"logical\":\""
+                   << EscapeJson(Utf8ToWide(spec.logical)) << L"\",\"type\":\""
+                   << ColumnTypeToString(OverlayColumnTypeToColumnType(spec.type)) << L"\"";
+                if (spec.isDatetime) {
+                    ss << L",\"isDatetime\":true";
+                }
+                ss << L"}";
+            }
+            ss << L"]}";
+        }
+        ss << L"]}";
+    }
+    ss << L"],\"relationships\":[";
+    for (size_t r = 0; r < m_catalog->Relationships().size(); ++r) {
+        if (r > 0) {
+            ss << L",";
+        }
+        const auto& rel = m_catalog->Relationships()[r];
+        const TableAsset* fromTable = m_catalog->FindTable(rel.fromTableId);
+        const TableAsset* toTable = m_catalog->FindTable(rel.toTableId);
+        ss << L"{\"id\":\"" << EscapeJson(Utf8ToWide(rel.id)) << L"\",\"from\":\"" << EscapeJson(Utf8ToWide(rel.fromTableId))
+           << L"\",\"to\":\"" << EscapeJson(Utf8ToWide(rel.toTableId)) << L"\",\"fromOverlayId\":\""
+           << EscapeJson(Utf8ToWide(rel.fromOverlayId)) << L"\",\"toOverlayId\":\""
+           << EscapeJson(Utf8ToWide(rel.toOverlayId)) << L"\",\"fromName\":\""
+           << EscapeJson(fromTable ? Utf8ToWide(fromTable->displayName) : Utf8ToWide(rel.fromTableId))
+           << L"\",\"toName\":\"" << EscapeJson(toTable ? Utf8ToWide(toTable->displayName) : Utf8ToWide(rel.toTableId))
+           << L"\",\"kind\":\""
+           << (rel.kind == RelationshipKind::JoinOn       ? L"join_on"
+               : rel.kind == RelationshipKind::DerivedFrom ? L"derived_from"
+                                                           : L"row_map")
+           << L"\",\"joinSpec\":";
+        if (rel.kind == RelationshipKind::JoinOn) {
+            ss << JoinSpecSummaryJson(DataCatalog::ParseJoinSpec(rel.payloadJson));
+        } else {
+            ss << L"null";
+        }
+        ss << L"}";
+    }
+    ss << L"]}";
+    m_postMessage(ss.str());
+}
+
+void DataChannel::PostDatasetInfo(const std::wstring& datasetId, const std::wstring& overlayId) {
     if (m_postMessage) {
-        m_postMessage(BuildDatasetInfoJson(datasetId));
+        m_postMessage(BuildDatasetInfoJson(datasetId, overlayId));
     }
 }
 
@@ -412,16 +713,23 @@ const std::vector<size_t>& DataChannel::EnsureFilteredRowIndices(const ColumnTab
 
 void DataChannel::PublishDataset(const std::wstring& datasetId) {
     InvalidateGridFilterCache();
-    PostDatasetInfo(datasetId);
-    PostGridSlice(datasetId, 0, kDefaultGridSliceRows);
+    const std::wstring resolvedId =
+        datasetId.empty() ? Utf8ToWide(m_catalog ? m_catalog->DefaultTableId() : std::string{}) : datasetId;
+    const std::string tableId = ResolveTableId(resolvedId);
+    const std::wstring activeOverlay =
+        m_catalog ? Utf8ToWide(m_catalog->ActiveOverlayId()) : std::wstring{};
+    const std::wstring gridOverlay = Utf8ToWide(ResolveGridOverlayId(activeOverlay, tableId));
+    PostProjectInfo();
+    PostDatasetInfo(resolvedId, gridOverlay);
+    PostGridSlice(resolvedId, 0, kDefaultGridSliceRows, nullptr, gridOverlay);
 }
 
 void DataChannel::LoadDemoDataset(size_t rowCount) {
-    if (!m_dataset) {
+    if (!m_catalog) {
         return;
     }
-    m_dataset->GenerateDemo(rowCount);
-    PublishDataset(DatasetStore::kDefaultId);
+    m_catalog->LoadDemoTable(rowCount);
+    PublishDataset(Utf8ToWide(m_catalog->DefaultTableId()));
 }
 
 std::wstring DataChannel::BuildDatasetReadyJson(const std::wstring& datasetId, const std::wstring& purpose,
@@ -556,7 +864,10 @@ void DataChannel::PostColumnarBuffer(PooledBuffer* slot, size_t /*byteLength*/, 
 
 void DataChannel::PostChartDataset(const std::wstring& datasetId, size_t offset, size_t count,
                                    const ChartRequest& chart) {
-    const ColumnTable& table = m_dataset->Table();
+    const std::string tableId = ResolveTableId(datasetId);
+    const std::string resolvedOverlay =
+        chart.overlayId.empty() ? ResolveOverlayId(L"", tableId, "chart") : chart.overlayId;
+    ColumnTable table = LoadTable(tableId, resolvedOverlay);
     if (table.RowCount() == 0) {
         return;
     }
@@ -699,9 +1010,26 @@ void DataChannel::PostChartDataset(const std::wstring& datasetId, size_t offset,
     }
     WriteColumnarBuffer(base, totalBytes, header, blobs);
 
-    std::vector<uint32_t> chartPointRows = ds.rowIndices;
-    for (uint32_t& rowIndex : chartPointRows) {
-        rowIndex += static_cast<uint32_t>(sliceOffset);
+    std::vector<uint32_t> chartPointRows;
+    if (m_catalog) {
+        const TableAsset* asset = m_catalog->FindTable(tableId);
+        const SchemaOverlay* overlay = asset ? m_catalog->ResolveOverlay(*asset, resolvedOverlay) : nullptr;
+        if (overlay) {
+            const std::vector<int64_t> sliceRowIds =
+                m_catalog->Store().QueryRowIds(overlay->viewName, sliceOffset, sliceCount);
+            chartPointRows.reserve(ds.rowIndices.size());
+            for (uint32_t rowIndex : ds.rowIndices) {
+                if (rowIndex < sliceRowIds.size()) {
+                    chartPointRows.push_back(static_cast<uint32_t>(sliceRowIds[rowIndex]));
+                }
+            }
+        }
+    }
+    if (chartPointRows.empty()) {
+        chartPointRows = ds.rowIndices;
+        for (uint32_t& rowIndex : chartPointRows) {
+            rowIndex += static_cast<uint32_t>(sliceOffset);
+        }
     }
 
     const std::wstring chartType = chart.hasConfig && !chart.chartType.empty() ? Utf8ToWide(chart.chartType)
@@ -715,7 +1043,8 @@ void DataChannel::PostChartDataset(const std::wstring& datasetId, size_t offset,
 
 void DataChannel::PostComponentsChart(const std::wstring& datasetId, size_t offset, size_t count,
                                       const ChartRequest& chart) {
-    const ColumnTable& table = m_dataset->Table();
+    const std::string tableId = ResolveTableId(datasetId);
+    ColumnTable table = LoadTable(tableId, ResolveOverlayId(L"", tableId, "chart"));
     if (table.RowCount() == 0) {
         return;
     }
@@ -920,14 +1249,12 @@ void DataChannel::PostComponentsChart(const std::wstring& datasetId, size_t offs
 }
 
 void DataChannel::PostSummaryChart(const std::wstring& datasetId, const ChartRequest& chart) {
-    const auto postError = [this](const std::string& detail) {
-        if (m_postMessage) {
-            m_postMessage(L"{\"op\":\"chartError\",\"detail\":\"" + EscapeJson(Utf8ToWide(detail)) +
-                          L"\"}");
-        }
-    };
+    const auto postError = [this](const std::string& detail) { PostChartError("Chart", detail); };
 
-    const ColumnTable& table = m_dataset->Table();
+    const std::string tableId = ResolveTableId(datasetId);
+    const std::string resolvedOverlay =
+        chart.overlayId.empty() ? ResolveOverlayId(L"", tableId, "chart") : chart.overlayId;
+    ColumnTable table = LoadTable(tableId, resolvedOverlay);
     if (table.RowCount() == 0) {
         postError("No data loaded");
         return;
@@ -1053,9 +1380,14 @@ void DataChannel::PostSummaryChart(const std::wstring& datasetId, const ChartReq
 }
 
 void DataChannel::PostGridSlice(const std::wstring& datasetId, size_t offset, size_t count,
-                                const GridRowFilter* filter) {
-    const ColumnTable& table = m_dataset->Table();
-    if (table.RowCount() == 0) {
+                                const GridRowFilter* filter, const std::wstring& overlayId) {
+    if (!m_catalog) {
+        return;
+    }
+
+    const std::string tableId = ResolveTableId(datasetId);
+    const TableAsset* asset = m_catalog->FindTable(tableId);
+    if (!asset || asset->rowCount == 0) {
         return;
     }
 
@@ -1063,34 +1395,39 @@ void DataChannel::PostGridSlice(const std::wstring& datasetId, size_t offset, si
         count = kDefaultGridSliceRows;
     }
 
+    const std::string resolvedOverlay = ResolveGridOverlayId(overlayId, tableId);
     const bool useFilter = filter != nullptr && !filter->groupByColumn.empty() && !filter->groupValue.empty();
 
-    ColumnSlice slice{};
+    ColumnTable sliceTable;
     size_t sliceOffset = offset;
-    size_t sliceCount = 0;
-    size_t filteredTotal = table.RowCount();
+    size_t filteredTotal = asset->rowCount;
     std::vector<uint32_t> sourceRowIndices;
 
     if (useFilter) {
-        const std::vector<size_t>& indices = EnsureFilteredRowIndices(table, *filter);
-        filteredTotal = indices.size();
+        ColumnTable full = m_catalog->GetFullTable(tableId, resolvedOverlay);
+        filteredTotal = BuildFilteredRowIndices(full, *filter).size();
         if (filteredTotal == 0) {
             if (m_postMessage) {
-                m_postMessage(L"{\"op\":\"chartError\",\"detail\":\"No rows match the selected filter\"}");
+            PostChartError("Grid", "No rows match the selected filter");
             }
             return;
         }
-        sliceCount = (std::min)(count, filteredTotal - (std::min)(offset, filteredTotal));
-        slice = table.CopySliceByIndices(indices, offset, sliceCount);
-        sourceRowIndices.reserve(sliceCount);
-        for (size_t i = 0; i < sliceCount; ++i) {
-            sourceRowIndices.push_back(static_cast<uint32_t>(indices[offset + i]));
-        }
+        sliceTable = m_catalog->GetSliceFiltered(tableId, resolvedOverlay, offset, count, *filter, sourceRowIndices);
     } else {
         InvalidateGridFilterCache();
-        sliceCount = (std::min)(count, table.RowCount() - (std::min)(offset, table.RowCount()));
-        slice = table.CopySlice({offset, sliceCount});
+        std::vector<int64_t> rowIds;
+        sliceTable = m_catalog->GetSlice(tableId, resolvedOverlay, offset, count, &rowIds);
+        sourceRowIndices.reserve(rowIds.size());
+        for (int64_t rowId : rowIds) {
+            sourceRowIndices.push_back(static_cast<uint32_t>(rowId));
+        }
     }
+
+    if (sliceTable.RowCount() == 0) {
+        return;
+    }
+
+    ColumnSlice slice = sliceTable.CopySlice({0, sliceTable.RowCount()});
 
     ColumnarHeader header{};
     header.rowCount = slice.rowCount;
@@ -1155,8 +1492,38 @@ void DataChannel::PostWriteBuffers() {
 }
 
 void DataChannel::OnWebMessage(const std::wstring& json) {
-    if (json.find(L"\"op\":\"ready\"") != std::wstring::npos) {
-        PostDatasetInfo(DatasetStore::kDefaultId);
+    const std::wstring op = ReadJsonOp(json);
+
+    if (json.size() > 2 && op.empty() && json.front() == L'{') {
+        const size_t previewLen = (std::min)(json.size(), static_cast<size_t>(120));
+        AppLog::Warn("DataChannel", "WebMessage missing op, preview=" + ToUtf8(json.substr(0, previewLen)));
+    }
+
+    if (op == L"appLog") {
+        const std::wstring level = ReadJsonString(json, L"level");
+        const std::wstring context = ReadJsonString(json, L"context");
+        const std::wstring message = ReadJsonString(json, L"message");
+        const std::string category = context.empty() ? "UI" : ToUtf8(context);
+        const std::string detail = ToUtf8(message);
+        if (level == L"info") {
+            AppLog::Info(category.c_str(), detail);
+        } else if (level == L"warn") {
+            AppLog::Warn(category.c_str(), detail);
+        } else {
+            AppLog::Error(category.c_str(), detail);
+        }
+        return;
+    }
+
+    if (!op.empty() && op != L"getSlice" && op != L"requestChart" && op != L"bufferFilled" &&
+        op != L"consumed") {
+        AppLog::Info("DataChannel", "WebMessage op=" + ToUtf8(op));
+    }
+
+    if (op == L"ready") {
+        AppLog::Info("App", "UI bridge ready");
+        PostProjectInfo();
+        PostDatasetInfo(L"", L"");
         PostWriteBuffers();
         return;
     }
@@ -1169,7 +1536,8 @@ void DataChannel::OnWebMessage(const std::wstring& json) {
     if (json.find(L"\"op\":\"getSlice\"") != std::wstring::npos) {
         size_t offset = 0;
         size_t count = kDefaultGridSliceRows;
-        std::wstring datasetId = DatasetStore::kDefaultId;
+        const std::wstring datasetId = ReadJsonString(json, L"datasetId");
+        const std::wstring overlayId = ReadJsonString(json, L"overlayId");
 
         const auto readNum = [&](const wchar_t* key, size_t& out) {
             const std::wstring token = std::wstring(L"\"") + key + L"\":";
@@ -1195,9 +1563,438 @@ void DataChannel::OnWebMessage(const std::wstring& json) {
                 filter.splitByColumn = ToUtf8(filterSplitBy);
                 filter.splitValue = ToUtf8(filterSplitValue);
             }
-            PostGridSlice(datasetId, offset, count, &filter);
+            PostGridSlice(datasetId, offset, count, &filter, overlayId);
         } else {
-            PostGridSlice(datasetId, offset, count);
+            PostGridSlice(datasetId, offset, count, nullptr, overlayId);
+        }
+        return;
+    }
+
+    if (op == L"setActiveTable") {
+        if (m_catalog) {
+            const std::wstring tableId = ReadJsonString(json, L"tableId");
+            const std::wstring overlayId = ReadJsonString(json, L"overlayId");
+            AppLog::Info("DataChannel",
+                         "setActiveTable table=" + ToUtf8(tableId) + " overlay=" + ToUtf8(overlayId));
+            m_catalog->SetActiveTable(ToUtf8(tableId), ToUtf8(overlayId));
+            PostProjectInfo();
+            PublishDataset(tableId.empty() ? Utf8ToWide(m_catalog->DefaultTableId()) : tableId);
+        }
+        return;
+    }
+
+    if (op == L"setOverlay") {
+        if (m_catalog) {
+            const std::wstring tableId = ReadJsonString(json, L"tableId");
+            const std::wstring overlayId = ReadJsonString(json, L"overlayId");
+            const std::string resolvedTable = tableId.empty() ? m_catalog->ActiveTableId() : ToUtf8(tableId);
+            m_catalog->SetOverlay(resolvedTable, ToUtf8(overlayId));
+            PostProjectInfo();
+            PublishDataset(Utf8ToWide(resolvedTable));
+        }
+        return;
+    }
+
+    if (op == L"updateOverlay") {
+        if (!m_catalog) {
+            return;
+        }
+        const std::wstring tableId = ReadJsonString(json, L"tableId");
+        const std::wstring overlayId = ReadJsonString(json, L"overlayId");
+        const std::wstring columnName = ReadJsonString(json, L"column");
+        const std::wstring columnType = ReadJsonString(json, L"type");
+        const std::wstring isDatetime = ReadJsonString(json, L"semantic");
+        const std::string resolvedTable = tableId.empty() ? m_catalog->ActiveTableId() : ToUtf8(tableId);
+        const std::string resolvedOverlay = overlayId.empty() ? m_catalog->ActiveOverlayId() : ToUtf8(overlayId);
+        TableAsset* asset = m_catalog->FindTable(resolvedTable);
+        if (!asset) {
+            return;
+        }
+        SchemaOverlay* overlay = nullptr;
+        for (auto& candidate : asset->overlays) {
+            if (candidate.id == resolvedOverlay) {
+                overlay = &candidate;
+                break;
+            }
+        }
+        if (!overlay) {
+            return;
+        }
+        std::vector<OverlayColumnSpec> columns = overlay->columns;
+        for (auto& col : columns) {
+            if (col.logical != ToUtf8(columnName) && col.physical != ToUtf8(columnName)) {
+                continue;
+            }
+            ApplyOverlayColumnEdit(col, ToUtf8(columnType), isDatetime == L"datetime");
+            break;
+        }
+        if (m_catalog->UpdateOverlayColumns(resolvedTable, resolvedOverlay, columns)) {
+            PublishDataset(Utf8ToWide(resolvedTable));
+        }
+        return;
+    }
+
+    if (op == L"updateOverlayBulk") {
+        if (!m_catalog) {
+            return;
+        }
+        const std::wstring tableId = ReadJsonString(json, L"tableId");
+        const std::wstring overlayId = ReadJsonString(json, L"overlayId");
+        const std::vector<std::string> columnNames = ReadJsonStringArray(json, L"columns");
+        const std::vector<std::string> columnTypes = ReadJsonStringArray(json, L"types");
+        const std::vector<std::string> semantics = ReadJsonStringArray(json, L"semantics");
+        if (columnNames.empty()) {
+            return;
+        }
+        const std::string resolvedTable = tableId.empty() ? m_catalog->ActiveTableId() : ToUtf8(tableId);
+        const std::string resolvedOverlay = overlayId.empty() ? m_catalog->ActiveOverlayId() : ToUtf8(overlayId);
+        TableAsset* asset = m_catalog->FindTable(resolvedTable);
+        if (!asset) {
+            return;
+        }
+        SchemaOverlay* overlay = nullptr;
+        for (auto& candidate : asset->overlays) {
+            if (candidate.id == resolvedOverlay) {
+                overlay = &candidate;
+                break;
+            }
+        }
+        if (!overlay) {
+            return;
+        }
+        std::vector<OverlayColumnSpec> columns = overlay->columns;
+        for (size_t i = 0; i < columnNames.size(); ++i) {
+            const std::string& name = columnNames[i];
+            const std::string type = i < columnTypes.size() ? columnTypes[i] : std::string{};
+            const bool isDatetime = i < semantics.size() && semantics[i] == "datetime";
+            for (auto& col : columns) {
+                if (col.logical != name && col.physical != name) {
+                    continue;
+                }
+                ApplyOverlayColumnEdit(col, type, isDatetime);
+                break;
+            }
+        }
+        if (m_catalog->UpdateOverlayColumns(resolvedTable, resolvedOverlay, columns)) {
+            PublishDataset(Utf8ToWide(resolvedTable));
+            AppLog::Info("DataChannel", "updateOverlayBulk ok table=" + resolvedTable + " overlay=" +
+                                             resolvedOverlay + " columns=" + std::to_string(columnNames.size()));
+        }
+        return;
+    }
+
+    if (json.find(L"\"op\":\"materializeSummary\"") != std::wstring::npos) {
+        if (!m_catalog) {
+            return;
+        }
+        const ChartRequest chart = ParseChartRequest(json);
+        const std::string tableId = ResolveTableId(ReadJsonString(json, L"datasetId"));
+        const std::string overlayId =
+            chart.overlayId.empty() ? ResolveOverlayId(L"", tableId, "chart") : chart.overlayId;
+        const TableAsset* asset = m_catalog->FindTable(tableId);
+        if (!asset) {
+            return;
+        }
+        const SchemaOverlay* overlay = m_catalog->ResolveOverlay(*asset, overlayId);
+        if (!overlay || chart.groupBy.empty() || chart.valueColumns.empty()) {
+            return;
+        }
+        std::ostringstream sql;
+        sql << "SELECT " << EscapeSqlIdentifier(chart.groupBy);
+        for (const std::string& valueCol : chart.valueColumns) {
+            const std::string func = chart.aggFuncs.empty() ? "SUM" : chart.aggFuncs[0];
+            std::string upper = func;
+            for (char& c : upper) {
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            }
+            sql << ", " << upper << "(" << EscapeSqlIdentifier(valueCol) << ") AS "
+                << EscapeSqlIdentifier(valueCol);
+        }
+        sql << " FROM " << EscapeSqlIdentifier(overlay->viewName) << " GROUP BY "
+            << EscapeSqlIdentifier(chart.groupBy);
+        try {
+            TableAsset& result = m_catalog->MaterializeResult(sql.str(), tableId, chart.groupBy + " summary");
+            PublishDataset(Utf8ToWide(result.id));
+            if (m_postMessage) {
+                m_postMessage(L"{\"op\":\"materialized\",\"tableId\":\"" + EscapeJson(Utf8ToWide(result.id)) +
+                              L"\"}");
+            }
+        } catch (...) {
+            if (m_postMessage) {
+            PostChartError("Materialize", "Materialize failed");
+            }
+        }
+        return;
+    }
+
+    if (op == L"proposeJoinKeys") {
+        if (!m_catalog || !m_postMessage) {
+            AppLog::Warn("DataChannel", "proposeJoinKeys ignored — catalog or postMessage unavailable");
+            return;
+        }
+        const std::wstring resultTableId = ReadJsonString(json, L"resultTableId");
+        const std::wstring sourceTableId = ReadJsonString(json, L"sourceTableId");
+        const std::string resultId = resultTableId.empty() ? m_catalog->ActiveTableId() : ToUtf8(resultTableId);
+        const std::string sourceId = ToUtf8(sourceTableId);
+        if (resultId.empty() || sourceId.empty()) {
+            PostChartError("proposeJoinKeys", "resultTableId and sourceTableId required");
+            return;
+        }
+        try {
+            const JoinKeyProposals proposals = m_catalog->ProposeJoinKeys(resultId, sourceId);
+            m_postMessage(BuildJoinKeysProposedJson(resultId, sourceId, proposals));
+        } catch (...) {
+            PostChartError("proposeJoinKeys", "proposeJoinKeys failed");
+        }
+        return;
+    }
+
+    if (op == L"linkToSource") {
+        if (!m_catalog) {
+            AppLog::Error("DataChannel", "linkToSource ignored — catalog unavailable");
+            return;
+        }
+        const std::wstring resultTableId = ReadJsonString(json, L"resultTableId");
+        const std::wstring sourceTableId = ReadJsonString(json, L"sourceTableId");
+        const std::wstring toOverlayId = ReadJsonString(json, L"toOverlayId");
+        const std::string resultId = resultTableId.empty() ? m_catalog->ActiveTableId() : ToUtf8(resultTableId);
+        const std::string sourceId = ToUtf8(sourceTableId);
+        if (resultId.empty() || sourceId.empty()) {
+            PostChartError("linkToSource", "resultTableId and sourceTableId required");
+            return;
+        }
+        try {
+            const JoinSpec spec = ParseJoinSpecFromWeb(json);
+            AppLog::Info("DataChannel",
+                         "linkToSource result=" + resultId + " source=" + sourceId + " strategy=" +
+                             DataCatalog::JoinStrategyToString(spec.strategy));
+            const std::string relId =
+                m_catalog->LinkResultToSource(resultId, sourceId, spec, ToUtf8(toOverlayId));
+            TableAsset* joined = m_catalog->FindJoinedTableForRelationship(relId);
+            if (joined) {
+                m_catalog->SetActiveTable(joined->id, "ov_default");
+            }
+            PostProjectInfo();
+            PublishDataset(joined ? Utf8ToWide(joined->id) : Utf8ToWide(resultId));
+            if (m_postMessage) {
+                m_postMessage(L"{\"op\":\"relationshipLinked\",\"relationshipId\":\"" + EscapeJson(Utf8ToWide(relId)) +
+                              L"\",\"resultTableId\":\"" + EscapeJson(Utf8ToWide(resultId)) + L"\",\"sourceTableId\":\"" +
+                              EscapeJson(Utf8ToWide(sourceId)) + L"\",\"joinedTableId\":\"" +
+                              EscapeJson(joined ? Utf8ToWide(joined->id) : std::wstring{}) + L"\"}");
+            }
+            AppLog::Info("DataChannel",
+                         "linkToSource ok relationship=" + relId +
+                             (joined ? " joinedTable=" + joined->id : " joinedTable=<none>"));
+        } catch (const std::exception& ex) {
+            PostChartError("linkToSource", ex.what());
+        } catch (...) {
+            PostChartError("linkToSource", "linkToSource failed");
+        }
+        return;
+    }
+
+    if (op == L"updateRelationship") {
+        if (!m_catalog) {
+            return;
+        }
+        const std::wstring relationshipId = ReadJsonString(json, L"relationshipId");
+        if (relationshipId.empty()) {
+            return;
+        }
+        try {
+            const JoinSpec spec = ParseJoinSpecFromWeb(json);
+            if (m_catalog->UpdateRelationshipJoin(ToUtf8(relationshipId), spec)) {
+                PostProjectInfo();
+                if (m_postMessage) {
+                    m_postMessage(L"{\"op\":\"relationshipUpdated\",\"relationshipId\":\"" +
+                                  EscapeJson(relationshipId) + L"\"}");
+                }
+            }
+        } catch (...) {
+            if (m_postMessage) {
+                PostChartError("updateRelationship", "updateRelationship failed");
+            }
+        }
+        return;
+    }
+
+    if (op == L"unlinkRelationship") {
+        if (!m_catalog) {
+            return;
+        }
+        const std::wstring relationshipId = ReadJsonString(json, L"relationshipId");
+        if (relationshipId.empty()) {
+            return;
+        }
+        if (m_catalog->UnlinkResultFromSource(ToUtf8(relationshipId))) {
+            // Unlinking can drop the joined view that was active; republish whatever is active now.
+            PublishDataset(L"");
+            if (m_postMessage) {
+                m_postMessage(L"{\"op\":\"relationshipUnlinked\",\"relationshipId\":\"" + EscapeJson(relationshipId) +
+                              L"\"}");
+            }
+        }
+        return;
+    }
+
+    if (op == L"openJoinView") {
+        if (!m_catalog) {
+            return;
+        }
+        const std::wstring relationshipId = ReadJsonString(json, L"relationshipId");
+        if (relationshipId.empty()) {
+            PostChartError("openJoinView", "openJoinView requires relationshipId");
+            return;
+        }
+        try {
+            TableAsset& joined = m_catalog->EnsureJoinedTable(ToUtf8(relationshipId));
+            m_catalog->SetActiveTable(joined.id, "ov_default");
+            PublishDataset(Utf8ToWide(joined.id));
+            if (m_postMessage) {
+                m_postMessage(L"{\"op\":\"joinViewOpened\",\"tableId\":\"" + EscapeJson(Utf8ToWide(joined.id)) +
+                              L"\",\"relationshipId\":\"" + EscapeJson(relationshipId) + L"\"}");
+            }
+        } catch (const std::exception& ex) {
+            PostChartError("openJoinView", ex.what());
+        } catch (...) {
+            PostChartError("openJoinView", "openJoinView failed");
+        }
+        return;
+    }
+
+    if (json.find(L"\"op\":\"querySourceForResult\"") != std::wstring::npos) {
+        if (!m_catalog) {
+            return;
+        }
+        const std::wstring relationshipId = ReadJsonString(json, L"relationshipId");
+        int64_t rowId = 0;
+        size_t offset = 0;
+        size_t count = kDefaultGridSliceRows;
+        const auto readNum = [&](const wchar_t* key, size_t& out) {
+            const std::wstring token = std::wstring(L"\"") + key + L"\":";
+            const size_t pos = json.find(token);
+            if (pos == std::wstring::npos) {
+                return;
+            }
+            out = static_cast<size_t>(_wtoi64(json.c_str() + pos + token.size()));
+        };
+        const auto readI64 = [&](const wchar_t* key, int64_t& out) {
+            const std::wstring token = std::wstring(L"\"") + key + L"\":";
+            const size_t pos = json.find(token);
+            if (pos == std::wstring::npos) {
+                return;
+            }
+            out = _wtoi64(json.c_str() + pos + token.size());
+        };
+        readI64(L"rowId", rowId);
+        readNum(L"offset", offset);
+        readNum(L"count", count);
+        try {
+            const Relationship* relationship = nullptr;
+            for (const auto& rel : m_catalog->Relationships()) {
+                if (rel.id == ToUtf8(relationshipId)) {
+                    relationship = &rel;
+                    break;
+                }
+            }
+            if (!relationship) {
+                throw std::runtime_error("Relationship not found");
+            }
+            ColumnTable sourceRows =
+                m_catalog->QuerySourceRowsForResultRow(ToUtf8(relationshipId), rowId, offset, count);
+            if (sourceRows.RowCount() == 0) {
+                if (m_postMessage) {
+                    PostChartError("querySourceForResult", "No matching source rows");
+                }
+                return;
+            }
+            const ColumnSlice slice = sourceRows.CopySlice({0, sourceRows.RowCount()});
+            ColumnarHeader header{};
+            header.rowCount = slice.rowCount;
+            header.columnCount = static_cast<uint32_t>(slice.descriptors.size());
+            header.columns = slice.descriptors;
+            const size_t totalBytes = ComputeTotalByteLength(header, header.columns);
+            PooledBuffer* slot = nullptr;
+            auto shared = AcquireBuffer(totalBytes, &slot);
+            BYTE* base = nullptr;
+            if (FAILED(shared->get_Buffer(&base))) {
+                ReleaseBuffer(slot);
+                throw std::runtime_error("get_Buffer failed");
+            }
+            WriteColumnarBuffer(base, totalBytes, header, slice.blobPtrs);
+            const uint64_t seq = ++m_sequence;
+            if (m_postMessage) {
+                m_postMessage(L"{\"op\":\"sourceDrillMeta\",\"sourceTableId\":\"" +
+                              EscapeJson(Utf8ToWide(relationship->toTableId)) + L"\",\"resultRowId\":" +
+                              std::to_wstring(rowId) + L",\"relationshipId\":\"" + EscapeJson(relationshipId) +
+                              L"\",\"rowCount\":" + std::to_wstring(header.rowCount) + L"}");
+            }
+            const auto meta = BuildDatasetReadyJson(L"sourceDrill", L"grid", header.rowCount, seq, totalBytes, offset,
+                                                    static_cast<size_t>(header.rowCount), header.columns);
+            PostColumnarBuffer(slot, totalBytes, meta);
+        } catch (const std::exception& ex) {
+            PostChartError("querySourceForResult", ex.what());
+        } catch (...) {
+            PostChartError("querySourceForResult", "Source drill query failed");
+        }
+        return;
+    }
+
+    if (json.find(L"\"op\":\"queryRelated\"") != std::wstring::npos) {
+        if (!m_catalog) {
+            return;
+        }
+        const std::wstring relationshipId = ReadJsonString(json, L"relationshipId");
+        int64_t rowId = 0;
+        size_t offset = 0;
+        size_t count = kDefaultGridSliceRows;
+        const auto readNum = [&](const wchar_t* key, size_t& out) {
+            const std::wstring token = std::wstring(L"\"") + key + L"\":";
+            const size_t pos = json.find(token);
+            if (pos == std::wstring::npos) {
+                return;
+            }
+            out = static_cast<size_t>(_wtoi64(json.c_str() + pos + token.size()));
+        };
+        const auto readI64 = [&](const wchar_t* key, int64_t& out) {
+            const std::wstring token = std::wstring(L"\"") + key + L"\":";
+            const size_t pos = json.find(token);
+            if (pos == std::wstring::npos) {
+                return;
+            }
+            out = _wtoi64(json.c_str() + pos + token.size());
+        };
+        readI64(L"rowId", rowId);
+        readNum(L"offset", offset);
+        readNum(L"count", count);
+        try {
+            ColumnTable related =
+                m_catalog->QueryRelatedRows(ToUtf8(relationshipId), rowId, offset, count);
+            if (related.RowCount() == 0) {
+                return;
+            }
+            const ColumnSlice slice = related.CopySlice({0, related.RowCount()});
+            ColumnarHeader header{};
+            header.rowCount = slice.rowCount;
+            header.columnCount = static_cast<uint32_t>(slice.descriptors.size());
+            header.columns = slice.descriptors;
+            const size_t totalBytes = ComputeTotalByteLength(header, header.columns);
+            PooledBuffer* slot = nullptr;
+            auto shared = AcquireBuffer(totalBytes, &slot);
+            BYTE* base = nullptr;
+            if (FAILED(shared->get_Buffer(&base))) {
+                ReleaseBuffer(slot);
+                throw std::runtime_error("get_Buffer failed");
+            }
+            WriteColumnarBuffer(base, totalBytes, header, slice.blobPtrs);
+            const uint64_t seq = ++m_sequence;
+            const auto meta = BuildDatasetReadyJson(L"related", L"grid", header.rowCount, seq, totalBytes, offset,
+                                                    static_cast<size_t>(header.rowCount), header.columns);
+            PostColumnarBuffer(slot, totalBytes, meta);
+        } catch (...) {
+            if (m_postMessage) {
+                PostChartError("queryRelated", "Related query failed");
+            }
         }
         return;
     }
@@ -1205,6 +2002,7 @@ void DataChannel::OnWebMessage(const std::wstring& json) {
     if (json.find(L"\"op\":\"requestChart\"") != std::wstring::npos) {
         size_t offset = 0;
         size_t count = kDefaultGridSliceRows;
+        const std::wstring datasetId = ReadJsonString(json, L"datasetId");
 
         const auto readNum = [&](const wchar_t* key, size_t& out) {
             const std::wstring token = std::wstring(L"\"") + key + L"\":";
@@ -1218,12 +2016,14 @@ void DataChannel::OnWebMessage(const std::wstring& json) {
         readNum(L"offset", offset);
         readNum(L"count", count);
         const ChartRequest chart = ParseChartRequest(json);
+        const std::wstring resolvedId =
+            datasetId.empty() ? Utf8ToWide(m_catalog ? m_catalog->DefaultTableId() : std::string{}) : datasetId;
         if (chart.mode == "summary") {
-            PostSummaryChart(DatasetStore::kDefaultId, chart);
+            PostSummaryChart(resolvedId, chart);
         } else if (chart.mode == "components") {
-            PostComponentsChart(DatasetStore::kDefaultId, offset, count, chart);
+            PostComponentsChart(resolvedId, offset, count, chart);
         } else {
-            PostChartDataset(DatasetStore::kDefaultId, offset, count, chart);
+            PostChartDataset(resolvedId, offset, count, chart);
         }
         return;
     }
@@ -1265,5 +2065,12 @@ void DataChannel::OnWebMessage(const std::wstring& json) {
             }
         }
         return;
+    }
+
+    if (!op.empty() && op != L"getSlice" && op != L"requestChart" && op != L"bufferFilled" && op != L"consumed" &&
+        op != L"ready" && op != L"requestWriteBuffers" && op != L"setActiveTable" && op != L"setOverlay" &&
+        op != L"updateOverlay" && op != L"updateOverlayBulk" && op != L"materializeSummary" && op != L"querySourceForResult" &&
+        op != L"queryRelated") {
+        AppLog::Warn("DataChannel", "Unhandled WebMessage op=" + ToUtf8(op));
     }
 }

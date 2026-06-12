@@ -88,7 +88,7 @@ HRESULT HostBridge::Invoke(DISPID dispIdMember, REFIID, LCID, WORD wFlags, DISPP
     };
 
     if (dispIdMember == RequestDataset) {
-        std::wstring datasetId = DatasetStore::kDefaultId;
+        std::wstring datasetId;
         if (pDispParams && pDispParams->cArgs >= 1) {
             datasetId = VariantToString(pDispParams->rgvarg[0]);
         }
@@ -100,7 +100,7 @@ HRESULT HostBridge::Invoke(DISPID dispIdMember, REFIID, LCID, WORD wFlags, DISPP
     }
 
     if (dispIdMember == SubmitDataset) {
-        std::wstring datasetId = DatasetStore::kDefaultId;
+        std::wstring datasetId;
         if (pDispParams && pDispParams->cArgs >= 1) {
             datasetId = VariantToString(pDispParams->rgvarg[0]);
         }

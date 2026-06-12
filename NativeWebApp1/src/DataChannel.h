@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ColumnarFormat.h"
-#include "DatasetStore.h"
+#include "DataCatalog.h"
 #include "Aggregate.h"
 
 #include <WebView2.h>
@@ -25,6 +25,8 @@ struct ChartRequest {
     std::string splitBy;                // optional second category
     std::vector<std::string> aggFuncs;  // parallel to valueColumns ("sum"/"avg"/...)
 
+    std::string overlayId;
+
     // Components mode (time-series decomposition / trend panels).
     std::string indexColumn;     // empty = row index on X
     bool transposeHeaders = true; // wide layout: column headers become series names
@@ -41,9 +43,10 @@ public:
     void SetPostMessage(PostMessageFn fn) { m_postMessage = std::move(fn); }
 
     void Initialize(Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment,
-                    Microsoft::WRL::ComPtr<ICoreWebView2> webview, DatasetStore* dataset);
+                    Microsoft::WRL::ComPtr<ICoreWebView2> webview, DataCatalog* catalog);
 
-    void PostDatasetInfo(const std::wstring& datasetId);
+    void PostProjectInfo();
+    void PostDatasetInfo(const std::wstring& datasetId, const std::wstring& overlayId = L"");
     void PublishDataset(const std::wstring& datasetId);
     void LoadDemoDataset(size_t rowCount = 100000);
     void PostChartDataset(const std::wstring& datasetId, size_t offset = 0, size_t count = 0,
@@ -52,7 +55,7 @@ public:
     void PostComponentsChart(const std::wstring& datasetId, size_t offset, size_t count,
                              const ChartRequest& chart);
     void PostGridSlice(const std::wstring& datasetId, size_t offset, size_t count,
-                       const GridRowFilter* filter = nullptr);
+                       const GridRowFilter* filter = nullptr, const std::wstring& overlayId = L"");
     void PostWriteBuffers();
 
     void OnWebMessage(const std::wstring& json);
@@ -93,9 +96,18 @@ private:
                                        const std::wstring& filterSplitValue = L"",
                                        const std::vector<uint32_t>& sourceRowIndices = {});
 
-    std::wstring BuildDatasetInfoJson(const std::wstring& datasetId) const;
+    std::wstring BuildDatasetInfoJson(const std::wstring& datasetId, const std::wstring& overlayId) const;
 
-    DatasetStore* m_dataset = nullptr;
+    std::string ResolveTableId(const std::wstring& datasetId) const;
+    std::string ResolveOverlayId(const std::wstring& overlayId, const std::string& tableId,
+                                   const std::string& contextHint = {}) const;
+    std::string ResolveGridOverlayId(const std::wstring& overlayId, const std::string& tableId) const;
+    ColumnTable LoadTable(const std::string& tableId, const std::string& overlayId,
+                          const std::string& contextHint = {}) const;
+
+    void PostChartError(const char* context, const std::string& detail);
+
+    DataCatalog* m_catalog = nullptr;
     PostMessageFn m_postMessage;
     Microsoft::WRL::ComPtr<ICoreWebView2Environment12> m_environment;
     Microsoft::WRL::ComPtr<ICoreWebView2_17> m_webview;

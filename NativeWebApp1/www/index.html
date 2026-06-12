@@ -18,93 +18,165 @@
     <button id="btn-chart-mode" type="button" aria-pressed="false" title="Toggle chart between all rows and the current grid buffer">
       Chart: all data
     </button>
+    <button id="btn-data-map-toggle" type="button" aria-pressed="false" title="Show table relationship map">
+      Data map
+    </button>
+    <button id="btn-overlay-inspector-toggle" type="button" aria-pressed="false" title="Inspect physical-to-logical column mappings">
+      Overlay mapping
+    </button>
     <button id="btn-write">Write ping buffer (JS → host)</button>
+    <button id="btn-materialize-summary" type="button" title="Materialize current summary chart as a result table">
+      Materialize summary
+    </button>
     <span id="status">Ready</span>
   </section>
 
-  <div class="layout">
-    <section class="panel panel-chart">
-      <h2 id="chart-panel-title">Highcharts (all data)</h2>
-      <div class="chart-controls">
-        <button id="btn-chart-setup-toggle" type="button" class="chart-setup-toggle-btn" aria-pressed="false"
-          title="Choose category and value columns, chart type">
-          Chart setup
+  <div class="app-shell">
+    <aside id="project-explorer" class="project-explorer" aria-label="Project explorer">
+      <div class="explorer-header">
+        <h2>Project</h2>
+        <button id="btn-open-link-dialog" type="button" class="explorer-action-btn" title="Link a result table to a source">
+          Link result…
         </button>
-        <div id="chart-setup-panel" class="chart-setup-panel is-collapsed">
-          <div class="chart-mode-toggle" role="group" aria-label="Chart data mode">
-            <button id="btn-chart-mode-raw" type="button" class="chart-mode-btn is-active" aria-pressed="true"
-              title="Plot the source rows directly">Raw rows</button>
-            <button id="btn-chart-mode-summary" type="button" class="chart-mode-btn" aria-pressed="false"
-              title="Group rows by a category and aggregate values (computed on the host)">Summarize</button>
-            <button id="btn-chart-mode-components" type="button" class="chart-mode-btn" aria-pressed="false"
-              title="Plot time-series components (trend, seasonal, residual) from wide or long layout">Components</button>
-          </div>
-          <div class="chart-setup-row">
-            <label class="chart-setup-field" id="chart-category-field">
-              <span id="chart-category-label">Category (X)</span>
-              <select id="chart-category-col" title="Text, date, or ordered column for the horizontal axis"></select>
-            </label>
-            <label class="chart-setup-field is-hidden" id="chart-index-field">
-              <span>Index (X)</span>
-              <select id="chart-index-col" title="Time index column, or row number when blank"></select>
-            </label>
-            <label class="chart-setup-field is-hidden" id="chart-transpose-field">
-              <span class="chart-checkbox-label">
-                <input id="chart-transpose-headers" type="checkbox" checked />
-                Column headers as series (wide layout)
-              </span>
-            </label>
-            <label class="chart-setup-field is-hidden" id="chart-splitby-field">
-              <span>Split by (optional)</span>
-              <select id="chart-splitby-col" title="Second category column — one chart series per value (e.g. Gender)"></select>
-            </label>
-            <label class="chart-setup-field">
-              <span>Chart type</span>
-              <select id="chart-type-select" title="Pick a chart style suited to your data"></select>
-            </label>
-            <button id="btn-chart-apply" type="button" class="chart-apply-btn" title="Apply column selection and refresh chart">
-              Apply
-            </button>
-          </div>
-          <fieldset class="chart-value-fieldset">
-            <legend id="chart-value-legend">Values (Y) — select one or more numeric columns</legend>
-            <div id="chart-value-cols" class="chart-value-cols"></div>
-          </fieldset>
-          <p id="chart-setup-hint" class="chart-setup-hint"></p>
-        </div>
       </div>
-      <div id="chart"></div>
-    </section>
+      <div class="explorer-section">
+        <h3 class="explorer-section-title">Sources</h3>
+        <ul id="explorer-sources" class="explorer-tree"></ul>
+      </div>
+      <div class="explorer-section">
+        <h3 class="explorer-section-title">Results</h3>
+        <ul id="explorer-results" class="explorer-tree"></ul>
+      </div>
+      <div class="explorer-section">
+        <h3 class="explorer-section-title">Joined views</h3>
+        <ul id="explorer-joined" class="explorer-tree"></ul>
+      </div>
+      <div class="explorer-section">
+        <h3 class="explorer-section-title">Relationships</h3>
+        <ul id="explorer-relationships" class="explorer-tree"></ul>
+      </div>
+    </aside>
 
-    <section class="panel panel-grid">
-      <div class="panel-header-row">
-        <h2>Virtual scroll grid</h2>
-        <div class="panel-header-actions">
-          <div id="grid-meta"></div>
-          <button id="btn-grid-toggle" type="button" class="grid-toggle-btn" aria-pressed="false"
-            title="Hide the grid to give the chart more space">
-            Hide grid
-          </button>
+    <div class="main-column">
+      <section id="overlay-inspector" class="overlay-inspector is-collapsed">
+        <div class="overlay-inspector-header">
+          <span id="overlay-inspector-caption" class="overlay-inspector-caption"></span>
         </div>
-      </div>
-      <div class="grid-shell">
-        <div id="grid-head-wrap" class="grid-head-wrap">
-          <table id="grid-head" class="grid-table">
-            <colgroup></colgroup>
+        <div id="overlay-inspector-body" class="overlay-inspector-body">
+          <p id="overlay-inspector-empty" class="overlay-inspector-empty">Select a table and overlay to inspect column mappings.</p>
+          <table id="overlay-inspector-table" class="overlay-inspector-table hidden">
             <thead>
-              <tr></tr>
+              <tr>
+                <th>Physical (raw)</th>
+                <th></th>
+                <th>Logical</th>
+                <th>Type</th>
+                <th>Datetime</th>
+              </tr>
             </thead>
-          </table>
-        </div>
-        <div id="grid-viewport">
-          <div id="grid-spacer"></div>
-          <table id="grid" class="grid-table">
-            <colgroup></colgroup>
             <tbody></tbody>
           </table>
+          <div id="overlay-inspector-actions" class="overlay-inspector-actions hidden">
+            <button id="overlay-inspector-apply" type="button">Apply changes</button>
+          </div>
         </div>
+      </section>
+
+      <section id="data-map" class="data-map hidden" aria-hidden="true" hidden>
+        <div class="data-map-header">
+          <h2>Data map</h2>
+          <p class="data-map-hint">Click a table to activate it. Click a join edge to edit the link.</p>
+        </div>
+        <div id="data-map-canvas-wrap" class="data-map-canvas-wrap">
+          <svg id="data-map-svg" class="data-map-svg" role="img" aria-label="Table relationship diagram"></svg>
+        </div>
+      </section>
+
+      <div class="layout">
+        <section class="panel panel-chart">
+          <h2 id="chart-panel-title">Highcharts (all data)</h2>
+          <div class="chart-controls">
+            <button id="btn-chart-setup-toggle" type="button" class="chart-setup-toggle-btn" aria-pressed="false"
+              title="Choose category and value columns, chart type">
+              Chart setup
+            </button>
+            <div id="chart-setup-panel" class="chart-setup-panel is-collapsed">
+              <div class="chart-mode-toggle" role="group" aria-label="Chart data mode">
+                <button id="btn-chart-mode-raw" type="button" class="chart-mode-btn is-active" aria-pressed="true"
+                  title="Plot the source rows directly">Raw rows</button>
+                <button id="btn-chart-mode-summary" type="button" class="chart-mode-btn" aria-pressed="false"
+                  title="Group rows by a category and aggregate values (computed on the host)">Summarize</button>
+                <button id="btn-chart-mode-components" type="button" class="chart-mode-btn" aria-pressed="false"
+                  title="Plot time-series components (trend, seasonal, residual) from wide or long layout">Components</button>
+              </div>
+              <div class="chart-setup-row">
+                <label class="chart-setup-field" id="chart-category-field">
+                  <span id="chart-category-label">Category (X)</span>
+                  <select id="chart-category-col" title="Text, date, or ordered column for the horizontal axis"></select>
+                </label>
+                <label class="chart-setup-field is-hidden" id="chart-index-field">
+                  <span>Index (X)</span>
+                  <select id="chart-index-col" title="Time index column, or row number when blank"></select>
+                </label>
+                <label class="chart-setup-field is-hidden" id="chart-transpose-field">
+                  <span class="chart-checkbox-label">
+                    <input id="chart-transpose-headers" type="checkbox" checked />
+                    Column headers as series (wide layout)
+                  </span>
+                </label>
+                <label class="chart-setup-field is-hidden" id="chart-splitby-field">
+                  <span>Split by (optional)</span>
+                  <select id="chart-splitby-col" title="Second category column — one chart series per value (e.g. Gender)"></select>
+                </label>
+                <label class="chart-setup-field">
+                  <span>Chart type</span>
+                  <select id="chart-type-select" title="Pick a chart style suited to your data"></select>
+                </label>
+                <button id="btn-chart-apply" type="button" class="chart-apply-btn" title="Apply column selection and refresh chart">
+                  Apply
+                </button>
+              </div>
+              <fieldset class="chart-value-fieldset">
+                <legend id="chart-value-legend">Values (Y) — select one or more numeric columns</legend>
+                <div id="chart-value-cols" class="chart-value-cols"></div>
+              </fieldset>
+              <p id="chart-setup-hint" class="chart-setup-hint"></p>
+            </div>
+          </div>
+          <div id="chart"></div>
+        </section>
+
+        <section class="panel panel-grid">
+          <div class="panel-header-row">
+            <h2>Virtual scroll grid</h2>
+            <div class="panel-header-actions">
+              <div id="grid-meta"></div>
+              <button id="btn-grid-toggle" type="button" class="grid-toggle-btn" aria-pressed="false"
+                title="Hide the grid to give the chart more space">
+                Hide grid
+              </button>
+            </div>
+          </div>
+          <div class="grid-shell">
+            <div id="grid-head-wrap" class="grid-head-wrap">
+              <table id="grid-head" class="grid-table">
+                <colgroup></colgroup>
+                <thead>
+                  <tr></tr>
+                </thead>
+              </table>
+            </div>
+            <div id="grid-viewport">
+              <div id="grid-spacer"></div>
+              <table id="grid" class="grid-table">
+                <colgroup></colgroup>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </div>
-    </section>
+    </div>
   </div>
 
   <div id="sheet-picker" class="sheet-picker hidden" hidden aria-hidden="true">
@@ -115,6 +187,67 @@
       <div class="sheet-picker-actions">
         <button id="sheet-picker-import" type="button">Import sheet</button>
         <button id="sheet-picker-cancel" type="button" class="sheet-picker-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="import-result-panel" class="sheet-picker hidden" hidden aria-hidden="true">
+    <div class="sheet-picker-dialog" role="dialog" aria-labelledby="import-result-title">
+      <h2 id="import-result-title">Link imported result to source</h2>
+      <p id="import-result-detail" class="sheet-picker-file"></p>
+      <label class="project-picker-label">Source table
+        <select id="import-result-source-picker"></select>
+      </label>
+      <label class="project-picker-label">Join strategy
+        <select id="import-result-strategy-picker">
+          <option value="column_match">Column match</option>
+          <option value="source_row_id">Source row id</option>
+          <option value="row_index">Row order</option>
+        </select>
+      </label>
+      <label class="project-picker-label" id="import-result-result-col-label">Result column
+        <select id="import-result-result-col-picker"></select>
+      </label>
+      <label class="project-picker-label" id="import-result-source-col-label">Source column
+        <select id="import-result-source-col-picker"></select>
+      </label>
+      <p id="import-result-join-hint" class="sheet-picker-file"></p>
+      <div class="sheet-picker-actions">
+        <button id="import-result-link" type="button">Link and open</button>
+        <button id="import-result-skip" type="button" class="sheet-picker-cancel">Skip linking</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="link-dialog" class="sheet-picker hidden" hidden aria-hidden="true">
+    <div class="sheet-picker-dialog link-dialog" role="dialog" aria-labelledby="link-dialog-title">
+      <h2 id="link-dialog-title">Link result to source</h2>
+      <p id="link-dialog-detail" class="sheet-picker-file">Connect a result table to its raw source for drill-down.</p>
+      <label class="project-picker-label">Result table
+        <select id="link-dialog-result-picker"></select>
+      </label>
+      <label class="project-picker-label">Source table
+        <select id="link-dialog-source-picker"></select>
+      </label>
+      <label class="project-picker-label">Join strategy
+        <select id="link-dialog-strategy-picker">
+          <option value="column_match">Column match</option>
+          <option value="source_row_id">Source row id</option>
+          <option value="row_index">Row order</option>
+        </select>
+      </label>
+      <label class="project-picker-label" id="link-dialog-result-col-label">Result column
+        <select id="link-dialog-result-col-picker"></select>
+      </label>
+      <label class="project-picker-label" id="link-dialog-source-col-label">Source column
+        <select id="link-dialog-source-col-picker"></select>
+      </label>
+      <p id="link-dialog-hint" class="sheet-picker-file"></p>
+      <div class="sheet-picker-actions">
+        <button id="link-dialog-apply" type="button">Link</button>
+        <button id="link-dialog-update" type="button">Update join</button>
+        <button id="link-dialog-unlink" type="button" class="sheet-picker-cancel">Unlink</button>
+        <button id="link-dialog-cancel" type="button" class="sheet-picker-cancel">Cancel</button>
       </div>
     </div>
   </div>
