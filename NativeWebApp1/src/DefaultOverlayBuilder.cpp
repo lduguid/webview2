@@ -79,12 +79,7 @@ OverlayColumnSpec MakeColumnSpec(const std::string& sqlName, const std::string& 
 
     spec.type = OverlayColumnType::F64;
     spec.isDatetime = kind == InferredKind::Datetime;
-    if (spec.isDatetime) {
-        spec.expr = "CASE WHEN TRY_CAST(" + quoted + " AS DOUBLE) IS NOT NULL THEN (TRY_CAST(" + quoted +
-                    " AS DOUBLE) - 25569.0) * 86400000.0 ELSE NULL END";
-    } else {
-        spec.expr = "TRY_CAST(" + quoted + " AS DOUBLE)";
-    }
+    spec.expr = BuildOverlayF64Expr(sqlName, spec.isDatetime);
     return spec;
 }
 
@@ -136,7 +131,7 @@ SchemaOverlay BuildDefaultOverlay(const std::string& tableId, const std::vector<
 SchemaOverlay BuildChartOverlay(const SchemaOverlay& defaultOverlay, const std::string& tableId) {
     SchemaOverlay overlay = MakeOverlaySkeleton(tableId, "chart", OverlayContext::Chart, "Chart", false);
     for (const auto& col : defaultOverlay.columns) {
-        if (col.type == OverlayColumnType::F64) {
+        if (col.type == OverlayColumnType::F64 || col.type == OverlayColumnType::I32) {
             overlay.columns.push_back(col);
             overlay.columnOrder.push_back(col.logical);
         }
@@ -146,6 +141,15 @@ SchemaOverlay BuildChartOverlay(const SchemaOverlay& defaultOverlay, const std::
         overlay.columnOrder = defaultOverlay.columnOrder;
     }
     return overlay;
+}
+
+std::string BuildOverlayF64Expr(const std::string& physical, bool isDatetime) {
+    const std::string quoted = EscapeSqlIdentifier(physical);
+    if (isDatetime) {
+        return "CASE WHEN TRY_CAST(" + quoted + " AS DOUBLE) IS NOT NULL THEN (TRY_CAST(" + quoted +
+               " AS DOUBLE) - 25569.0) * 86400000.0 ELSE NULL END";
+    }
+    return "TRY_CAST(" + quoted + " AS DOUBLE)";
 }
 
 SchemaOverlay BuildRawTextOverlay(const std::string& tableId, const std::vector<std::string>& sqlColumnNames,

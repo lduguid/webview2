@@ -43,14 +43,17 @@ let columnResizeState = null;
 let pendingPingWrite = false;
 let highlightedGridRow = -1;
 let pendingGridDrillRow = -1;
+let pendingChartDrillSourceRow = -1;
 let chartDrillContext = {
   pointRows: null,
+  xColumn: null,
   xSemantic: null,
   sliceOffset: 0,
   sliceCount: 0,
 };
+let chartDrillReady = false;
 
-let gridFilter = null; // { groupBy, groupValue, splitBy?, splitValue?, filteredTotal? }
+let gridFilter = null;
 
 let activeDatasetId = '';
 let activeOverlayId = '';
@@ -96,6 +99,19 @@ function getGridOverlayId() {
     return defaultOverlayForTable(getDatasetId());
   }
   return active || defaultOverlayForTable(getDatasetId());
+}
+
+function getChartOverlayId() {
+  const table = getTableById(getDatasetId());
+  if (!table?.overlays?.length) {
+    return '';
+  }
+  const active = getOverlayId();
+  const activeOverlay = table.overlays.find((o) => o.id === active);
+  if (activeOverlay?.context === 'chart') {
+    return activeOverlay.id;
+  }
+  return table.overlays.find((o) => o.context === 'chart')?.id ?? '';
 }
 
 const SERIES_COLORS = ['#4da3ff', '#8fd17a', '#f0a050', '#c678dd', '#56b6c2'];
@@ -2247,6 +2263,8 @@ function materializeSummaryTable() {
 
 function prepareDatasetSwitch() {
   gridFilter = null;
+  chartDrillReady = false;
+  chartDrillContext = { pointRows: null, xColumn: null, xSemantic: null, sliceOffset: 0, sliceCount: 0 };
   loadedSliceOffset = -1;
   loadedRows = [];
   pendingSliceOffset = 0;
@@ -2373,7 +2391,8 @@ function renderEmptyChart() {
   }
 
   const title = 'No data loaded';
-  chartDrillContext = { pointRows: null, xSemantic: null, sliceOffset: 0, sliceCount: 0 };
+  chartDrillContext = { pointRows: null, xColumn: null, xSemantic: null, sliceOffset: 0, sliceCount: 0 };
+  chartDrillReady = false;
   chartSeriesData = null;
   chartDataMin = 0;
   chartDataMax = 0;
@@ -2435,18 +2454,46 @@ function formatValue(value) {
   return Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function updateGridMeta(firstVisible, sliceOffset) {
-  const metaEl = document.getElementById('grid-meta');
-  if (!metaEl) return;
+function formatChartRangeLabel(min, max, xSemantic) {
+  if (xSemantic === 'datetime') {
+    return `${formatTimestamp(min)} – ${formatTimestamp(max)}`;
+  }
+  return `${Number(min).toLocaleString()} – ${Number(max).toLocaleString()}`;
+}
 
-  if (gridFilter?.groupBy) {
+function gridFilterLabelText() {
+  if (!gridFilter) return '';
+  const parts = [];
+  if (gridFilter.groupBy) {
     let label = `${gridFilter.groupBy} = ${gridFilter.groupValue}`;
     if (gridFilter.splitBy && gridFilter.splitValue) {
       label += `, ${gridFilter.splitBy} = ${gridFilter.splitValue}`;
     }
+    parts.push(label);
+  }
+  if (gridFilter.rangeColumn && gridFilter.rangeMin != null && gridFilter.rangeMax != null) {
+    const rangeLabel = formatChartRangeLabel(
+      gridFilter.rangeMin,
+      gridFilter.rangeMax,
+      chartDrillContext.xSemantic,
+    );
+    parts.push(`${gridFilter.rangeColumn} in ${rangeLabel}`);
+  }
+  if (gridFilter.sourceRows?.length) {
+    parts.push(`${gridFilter.sourceRows.length.toLocaleString()} chart points`);
+  }
+  return parts.join('; ');
+}
+
+function updateGridMeta(firstVisible, sliceOffset) {
+  const metaEl = document.getElementById('grid-meta');
+  if (!metaEl) return;
+
+  const filterLabel = gridFilterLabelText();
+  if (filterLabel) {
     const count = gridFilter.filteredTotal ?? totalRows;
     metaEl.innerHTML =
-      `<span class="grid-filter-label">Filtered: ${escapeHtml(label)} (${count.toLocaleString()} rows)</span>` +
+      `<span class="grid-filter-label">Filtered: ${escapeHtml(filterLabel)} (${count.toLocaleString()} rows)</span>` +
       `<button type="button" id="btn-clear-grid-filter" class="grid-filter-clear">Clear filter</button>`;
     document.getElementById('btn-clear-grid-filter')?.addEventListener('click', clearGridFilter);
     return;
@@ -2469,11 +2516,52 @@ function clearGridFilter() {
   loadedSliceOffset = -1;
   pendingSliceOffset = 0;
   highlightedGridRow = -1;
+  pendingChartDrillSourceRow = -1;
   const viewport = document.getElementById('grid-viewport');
   if (viewport) viewport.scrollTop = 0;
   initGridScrollSurface();
+  if (isChartZoomed()) {
+    resetChartZoomVisual();
+  } else {
+    hideChartResetZoomButton();
+  }
   requestSlice(0);
   setStatus('Grid filter cleared');
+}
+
+function isChartAxisAtFullRange(min, max) {
+  updateChartDataExtents();
+  const fullSpan = chartDataMax - chartDataMin;
+  if (fullSpan <= 0) {
+    return true;
+  }
+  if (min == null || max == null) {
+    return true;
+  }
+  return (max - min) >= fullSpan * 0.999;
+}
+
+function clearChartRangeGridFilter() {
+  const hadZoomFilter = gridFilter?.rangeColumn || gridFilter?.sourceRows?.length;
+  if (!hadZoomFilter) {
+    return;
+  }
+  if (gridFilter.groupBy) {
+    gridFilter = {
+      groupBy: gridFilter.groupBy,
+      groupValue: gridFilter.groupValue,
+      splitBy: gridFilter.splitBy,
+      splitValue: gridFilter.splitValue,
+    };
+    loadedSliceOffset = -1;
+    pendingSliceOffset = 0;
+    highlightedGridRow = -1;
+    pendingChartDrillSourceRow = -1;
+    requestSlice(0);
+    setStatus('Chart zoom filter cleared');
+    return;
+  }
+  clearGridFilter();
 }
 
 function applySummaryGridFilter(category, splitValue) {
@@ -2637,11 +2725,16 @@ function onGridSliceLoaded(payload, meta = null) {
 
   if (payload.filter) {
     gridFilter = {
-      groupBy: payload.filter.groupBy,
-      groupValue: payload.filter.groupValue,
+      groupBy: payload.filter.groupBy || null,
+      groupValue: payload.filter.groupValue || null,
       splitBy: payload.filter.splitBy || null,
       splitValue: payload.filter.splitValue || null,
       filteredTotal: payload.filteredTotal ?? payload.rowCount,
+      rangeColumn: payload.filter.rangeColumn || gridFilter?.rangeColumn || null,
+      rangeMin: payload.filter.rangeMin ?? gridFilter?.rangeMin ?? null,
+      rangeMax: payload.filter.rangeMax ?? gridFilter?.rangeMax ?? null,
+      rangeOverlayId: gridFilter?.rangeOverlayId ?? null,
+      sourceRows: gridFilter?.sourceRows ?? null,
     };
     totalRows = gridFilter.filteredTotal ?? totalRows;
   } else if (!gridFilter) {
@@ -2650,19 +2743,43 @@ function onGridSliceLoaded(payload, meta = null) {
 
   renderVisibleWindow();
 
-  if (pendingGridDrillRow >= 0) {
+  const highlightFilteredRow = meta?.highlightFilteredRow;
+  if (pendingChartDrillSourceRow >= 0) {
+    const wanted = pendingChartDrillSourceRow;
+    pendingChartDrillSourceRow = -1;
+    if (highlightFilteredRow == null || highlightFilteredRow < 0) {
+      const pointIndex = chartDrillContext.pointRows?.indexOf(wanted);
+      const msg = `No matching grid row for chart point (sourceRow=${wanted}, pointIndex=${pointIndex})`;
+      setStatus('No matching grid row for this chart point');
+      logToHost('warn', 'ChartDrill', msg);
+    }
+  }
+  if (highlightFilteredRow != null && highlightFilteredRow >= 0) {
+    const targetSlice = sliceStartForRow(highlightFilteredRow);
+    if (loadedSliceOffset !== targetSlice) {
+      pendingGridDrillRow = highlightFilteredRow;
+      pendingSliceOffset = targetSlice;
+      requestSlice(targetSlice);
+      return;
+    }
+    pendingGridDrillRow = -1;
+    highlightedGridRow = highlightFilteredRow;
+    scrollGridToRow(highlightFilteredRow);
+    renderVisibleWindow();
+    const filterLabel = gridFilterLabelText();
+    setStatus(filterLabel
+      ? `Grid filtered to ${filterLabel}, row ${highlightFilteredRow.toLocaleString()} highlighted`
+      : `Showing grid row ${highlightFilteredRow.toLocaleString()}`);
+  } else if (pendingGridDrillRow >= 0) {
     const row = pendingGridDrillRow;
     pendingGridDrillRow = -1;
     highlightedGridRow = row;
     scrollGridToRow(row);
     renderVisibleWindow();
     setStatus(`Showing grid row ${row.toLocaleString()}`);
-  } else if (gridFilter?.groupBy) {
-    let label = `${gridFilter.groupBy} = ${gridFilter.groupValue}`;
-    if (gridFilter.splitBy) {
-      label += `, ${gridFilter.splitBy} = ${gridFilter.splitValue}`;
-    }
-    setStatus(`Grid filtered to ${label} (${totalRows.toLocaleString()} rows)`);
+  } else if (gridFilterLabelText()) {
+    const count = gridFilter.filteredTotal ?? totalRows;
+    setStatus(`Grid filtered to ${gridFilterLabelText()} (${count.toLocaleString()} rows)`);
   } else {
     setStatus(`Loaded rows ${loadedSliceOffset.toLocaleString()}–${(loadedSliceOffset + payload.rowCount - 1).toLocaleString()}`);
   }
@@ -2718,6 +2835,321 @@ function drillDownToGridRow(rowIndex) {
   return true;
 }
 
+function chartRangeColumn() {
+  return chartDrillContext.xColumn ?? chartConfig.categoryColumn ?? null;
+}
+
+function sampleChartXValues(maxSamples = 50) {
+  const data = chartSeriesData;
+  if (!data?.length) {
+    return [];
+  }
+  const step = Math.max(1, Math.floor(data.length / maxSamples));
+  const xs = [];
+  for (let i = 0; i < data.length; i += step) {
+    const point = data[i];
+    const x = Array.isArray(point) ? point[0] : (point && typeof point === 'object' ? point.x : NaN);
+    if (Number.isFinite(x)) {
+      xs.push(x);
+    }
+  }
+  return xs;
+}
+
+function resolveChartFilterRange(axisMin, axisMax) {
+  const xs = sampleChartXValues();
+  if (!xs.length) {
+    return { min: axisMin, max: axisMax };
+  }
+  const dataMin = Math.min(...xs);
+  const dataMax = Math.max(...xs);
+  const dataMs = dataMax > 1e11;
+  const axisMs = axisMax > 1e11;
+
+  if (chartDrillContext.xSemantic === 'datetime' && dataMs !== axisMs) {
+    if (!dataMs && axisMs) {
+      const toSerial = (ms) => ms / 86400000.0 + 25569.0;
+      return { min: toSerial(axisMin), max: toSerial(axisMax) };
+    }
+    if (dataMs && !axisMs) {
+      const toMs = (serial) => (serial - 25569.0) * 86400000.0;
+      return { min: toMs(axisMin), max: toMs(axisMax) };
+    }
+  }
+
+  const overlap = axisMax >= dataMin && axisMin <= dataMax;
+  if (!overlap && chartDrillContext.xSemantic === 'datetime') {
+    if (!dataMs && axisMs) {
+      const toSerial = (ms) => ms / 86400000.0 + 25569.0;
+      return { min: toSerial(axisMin), max: toSerial(axisMax) };
+    }
+  }
+
+  if (!overlap && chartDrillContext.xSemantic === 'linear') {
+    updateChartDataExtents();
+    const fullSpan = chartDataMax - chartDataMin;
+    if (fullSpan > 0 && Number.isFinite(axisMin) && Number.isFinite(axisMax)) {
+      const lo = Math.max(chartDataMin, Math.min(axisMin, axisMax));
+      const hi = Math.min(chartDataMax, Math.max(axisMin, axisMax));
+      if (lo <= hi) {
+        return { min: lo, max: hi };
+      }
+      const t0 = (Math.min(axisMin, axisMax) - chartDataMin) / fullSpan;
+      const t1 = (Math.max(axisMin, axisMax) - chartDataMin) / fullSpan;
+      const loT = Math.max(0, Math.min(1, Math.min(t0, t1)));
+      const hiT = Math.max(0, Math.min(1, Math.max(t0, t1)));
+      if (hiT > loT) {
+        return {
+          min: chartDataMin + loT * fullSpan,
+          max: chartDataMin + hiT * fullSpan,
+        };
+      }
+    }
+  }
+
+  return { min: axisMin, max: axisMax };
+}
+
+function chartUsesPointRowFilter() {
+  return Array.isArray(chartDrillContext.pointRows) && chartDrillContext.pointRows.length > 0;
+}
+
+function collectChartSourceRowsInRange(min, max) {
+  const data = chartSeriesData;
+  const ctx = chartDrillContext;
+  if (!data?.length || !Array.isArray(ctx.pointRows) || !ctx.pointRows.length) {
+    return null;
+  }
+  const lo = Math.min(min, max);
+  const hi = Math.max(min, max);
+  const sourceRows = [];
+  const seen = new Set();
+  for (let i = 0; i < data.length; i++) {
+    const point = data[i];
+    const x = Array.isArray(point) ? point[0] : point?.x;
+    if (!Number.isFinite(x) || x < lo || x > hi) {
+      continue;
+    }
+    if (i >= ctx.pointRows.length) {
+      continue;
+    }
+    const row = ctx.pointRows[i];
+    if (!seen.has(row)) {
+      seen.add(row);
+      sourceRows.push(row);
+    }
+  }
+  return sourceRows.length ? sourceRows : null;
+}
+
+function sameSourceRowFilter(sourceRows) {
+  if (!gridFilter?.sourceRows?.length || !sourceRows?.length) {
+    return false;
+  }
+  if (gridFilter.sourceRows.length !== sourceRows.length) {
+    return false;
+  }
+  const a = gridFilter.sourceRows.slice().sort((x, y) => x - y);
+  const b = sourceRows.slice().sort((x, y) => x - y);
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function applyChartPointGridFilter(sourceRows, highlightSourceRow, { resetScroll = true } = {}) {
+  if (!sourceRows?.length) {
+    setStatus('No chart points in the selected range');
+    return;
+  }
+
+  gridFilter = {
+    groupBy: gridFilter?.groupBy ?? null,
+    groupValue: gridFilter?.groupValue ?? null,
+    splitBy: gridFilter?.splitBy ?? null,
+    splitValue: gridFilter?.splitValue ?? null,
+    sourceRows,
+  };
+  if (highlightSourceRow != null && highlightSourceRow >= 0) {
+    gridFilter.highlightSourceRow = highlightSourceRow;
+  }
+
+  revealGridPanel();
+  loadedSliceOffset = -1;
+  pendingSliceOffset = 0;
+  highlightedGridRow = -1;
+  pendingGridDrillRow = -1;
+  if (resetScroll) {
+    const viewport = document.getElementById('grid-viewport');
+    if (viewport) viewport.scrollTop = 0;
+    initGridScrollSurface();
+  }
+  requestSlice(0);
+  setStatus(`Filtering grid to ${sourceRows.length.toLocaleString()} chart points…`);
+}
+
+function applyChartRangeGridFilter(min, max, highlightSourceRow, { resetScroll = true } = {}) {
+  const rangeColumn = chartRangeColumn();
+  if (!rangeColumn) {
+    setStatus('Cannot filter grid — missing X column metadata');
+    return;
+  }
+
+  gridFilter = {
+    groupBy: gridFilter?.groupBy ?? null,
+    groupValue: gridFilter?.groupValue ?? null,
+    splitBy: gridFilter?.splitBy ?? null,
+    splitValue: gridFilter?.splitValue ?? null,
+    rangeColumn,
+    rangeMin: min,
+    rangeMax: max,
+    rangeOverlayId: getChartOverlayId() || null,
+  };
+  if (highlightSourceRow != null && highlightSourceRow >= 0) {
+    gridFilter.highlightSourceRow = highlightSourceRow;
+  }
+
+  revealGridPanel();
+  loadedSliceOffset = -1;
+  pendingSliceOffset = 0;
+  highlightedGridRow = -1;
+  pendingGridDrillRow = -1;
+  if (resetScroll) {
+    const viewport = document.getElementById('grid-viewport');
+    if (viewport) viewport.scrollTop = 0;
+    initGridScrollSurface();
+  }
+  requestSlice(0);
+
+  const rangeLabel = formatChartRangeLabel(min, max, chartDrillContext.xSemantic);
+  setStatus(`Filtering grid to ${rangeColumn} in ${rangeLabel}…`);
+}
+
+function onChartAxisRangeChanged(min, max, trigger) {
+  if (!chartDrillReady) {
+    return;
+  }
+  if (trigger === 'reset' || trigger === 'resetZoom') {
+    clearChartRangeGridFilter();
+    return;
+  }
+  if (trigger !== 'zoom' && trigger !== 'pan') {
+    if (isChartAxisAtFullRange(min, max)) {
+      clearChartRangeGridFilter();
+    }
+    return;
+  }
+  if (chartDrillContext.summary) {
+    return;
+  }
+
+  updateChartDataExtents();
+  const fullSpan = chartDataMax - chartDataMin;
+  if (fullSpan <= 0) {
+    return;
+  }
+
+  const zoomed = min != null && max != null && (max - min) < fullSpan * 0.999;
+  if (!zoomed) {
+    clearChartRangeGridFilter();
+    return;
+  }
+
+  if (chartUsesPointRowFilter()) {
+    const sourceRows = collectChartSourceRowsInRange(min, max);
+    if (!sourceRows) {
+      setStatus('No chart points in the selected range');
+      return;
+    }
+    if (sameSourceRowFilter(sourceRows)) {
+      return;
+    }
+    applyChartPointGridFilter(sourceRows, null, { resetScroll: !gridFilter?.sourceRows?.length });
+    return;
+  }
+
+  const rangeColumn = chartRangeColumn();
+  if (!rangeColumn || chartDrillContext.xIsRowIndex) {
+    return;
+  }
+  if (chartDrillContext.xSemantic !== 'datetime' && chartDrillContext.xSemantic !== 'linear') {
+    return;
+  }
+
+  const { min: filterMin, max: filterMax } = resolveChartFilterRange(min, max);
+  const wasRangeFiltered = gridFilter?.rangeColumn === rangeColumn;
+  if (wasRangeFiltered
+    && gridFilter.rangeMin === filterMin
+    && gridFilter.rangeMax === filterMax) {
+    return;
+  }
+
+  applyChartRangeGridFilter(filterMin, filterMax, null, { resetScroll: !wasRangeFiltered });
+}
+
+function drillDownToChartSourceRow(sourceRow) {
+  if (!Number.isFinite(sourceRow) || sourceRow < 0) {
+    return false;
+  }
+
+  revealGridPanel();
+
+  const hasZoomFilter = gridFilter?.rangeColumn || gridFilter?.sourceRows?.length;
+  const useHighlight = hasZoomFilter || chartUsesPointRowFilter();
+
+  if (useHighlight) {
+    gridFilter = {
+      groupBy: gridFilter?.groupBy ?? null,
+      groupValue: gridFilter?.groupValue ?? null,
+      splitBy: gridFilter?.splitBy ?? null,
+      splitValue: gridFilter?.splitValue ?? null,
+      sourceRows: gridFilter?.sourceRows ?? null,
+      rangeColumn: gridFilter?.rangeColumn ?? null,
+      rangeMin: gridFilter?.rangeMin ?? null,
+      rangeMax: gridFilter?.rangeMax ?? null,
+      rangeOverlayId: gridFilter?.rangeOverlayId ?? null,
+      filteredTotal: gridFilter?.filteredTotal ?? null,
+      highlightSourceRow: sourceRow,
+    };
+    pendingChartDrillSourceRow = sourceRow;
+    highlightedGridRow = -1;
+    pendingGridDrillRow = -1;
+    pendingSliceOffset = 0;
+    requestSlice(0);
+    return true;
+  }
+
+  const localIdx = gridSourceRowIds.indexOf(sourceRow);
+  if (localIdx >= 0 && loadedSliceOffset >= 0) {
+    return drillDownToGridRow(loadedSliceOffset + localIdx);
+  }
+
+  if (sourceRow < totalRows && drillDownToGridRow(sourceRow)) {
+    return true;
+  }
+
+  return false;
+}
+
+function onXAxisAfterSetExtremes(e) {
+  if (chartAxisSync && e.trigger === 'sync') {
+    stopChartPlayback();
+    syncChartControlsFromAxis();
+    if (isChartAxisAtFullRange(e.min, e.max)) {
+      clearChartRangeGridFilter();
+    }
+    return;
+  }
+  if (chartAxisSync || e.trigger === 'playback') {
+    return;
+  }
+  stopChartPlayback();
+  syncChartControlsFromAxis();
+  onChartAxisRangeChanged(e.min, e.max, e.trigger);
+}
+
 function onChartPointClick(point) {
   if (!point) {
     return;
@@ -2738,15 +3170,23 @@ function onChartPointClick(point) {
     applySummaryGridFilter(category, splitValue);
     return;
   }
-  const rowIndex = Array.isArray(chartDrillContext.pointRows)
-    ? chartDrillContext.sliceOffset + point.index
-    : resolveChartPointRow(point);
-  if (rowIndex == null || !drillDownToGridRow(rowIndex)) {
+
+  const sourceRow = resolveChartPointRow(point);
+  if (sourceRow == null) {
+    const msg = `No matching grid row for chart point (pointIndex=${point.index}, x=${point.x})`;
     setStatus('No matching grid row for this chart point');
+    logToHost('warn', 'ChartDrill', msg);
     return;
   }
-  if (pendingGridDrillRow < 0) {
-    setStatus(`Grid row ${rowIndex.toLocaleString()} (from chart)`);
+
+  if (!drillDownToChartSourceRow(sourceRow)) {
+    const msg = `No matching grid row for chart point (sourceRow=${sourceRow}, totalRows=${totalRows})`;
+    setStatus('No matching grid row for this chart point');
+    logToHost('warn', 'ChartDrill', msg);
+    return;
+  }
+  if (pendingGridDrillRow < 0 && !gridFilter?.rangeColumn && !gridFilter?.sourceRows?.length) {
+    setStatus(`Grid row ${sourceRow.toLocaleString()} (from chart)`);
   }
 }
 
@@ -2850,6 +3290,8 @@ function applyChartXWindow(span, panRatio, fromPlayback = false) {
 
   if (span >= fullSpan * 0.999) {
     chart.xAxis[0].setExtremes(null, null, true, false, { trigger });
+    hideChartResetZoomButton();
+    clearChartRangeGridFilter();
     if (pan) {
       pan.disabled = true;
       pan.value = '0';
@@ -2923,14 +3365,39 @@ function syncChartControlsFromAxis() {
   chartAxisSync = false;
 }
 
-function resetChartAxisControls() {
+function isChartZoomed() {
+  if (!chart?.xAxis?.[0]) {
+    return false;
+  }
+  const axis = chart.xAxis[0];
+  return !isChartAxisAtFullRange(axis.min, axis.max);
+}
+
+function hideChartResetZoomButton() {
+  if (!chart?.resetZoomButton) {
+    return;
+  }
+  const btn = chart.resetZoomButton;
+  if (typeof btn.hide === 'function') {
+    btn.hide();
+  }
+  if (typeof btn.destroy === 'function') {
+    chart.resetZoomButton = btn.destroy();
+  } else {
+    chart.resetZoomButton = undefined;
+  }
+}
+
+function resetChartZoomVisual() {
   const gran = document.getElementById('chart-granularity');
   const pan = document.getElementById('chart-pan');
   const panLabel = document.getElementById('chart-pan-label');
+
   if (!gran && !pan) {
-    if (chart) {
+    if (chart?.xAxis?.[0]) {
       chartAxisSync = true;
       chart.xAxis[0].setExtremes(null, null, true, false, { trigger: 'sync' });
+      hideChartResetZoomButton();
       chartAxisSync = false;
     }
     return;
@@ -2943,11 +3410,17 @@ function resetChartAxisControls() {
   }
   if (panLabel) panLabel.textContent = 'X scroll';
   updateGranularityLabel(chartDataMax - chartDataMin);
-  if (chart) {
+  if (chart?.xAxis?.[0]) {
     chartAxisSync = true;
     chart.xAxis[0].setExtremes(null, null, true, false, { trigger: 'sync' });
+    hideChartResetZoomButton();
     chartAxisSync = false;
   }
+}
+
+function resetChartAxisControls() {
+  clearChartRangeGridFilter();
+  resetChartZoomVisual();
 }
 
 function onGranularitySliderInput(fromPlayback = false) {
@@ -3177,11 +3650,7 @@ function baseChartOptions(title, xSemantic = 'datetime') {
       endOnTick: false,
       labels: { style: { color: '#9aa7b5' } },
       events: {
-        afterSetExtremes(e) {
-          if (chartAxisSync || e.trigger === 'sync' || e.trigger === 'playback') return;
-          stopChartPlayback();
-          syncChartControlsFromAxis();
-        },
+        afterSetExtremes: onXAxisAfterSetExtremes,
       },
     },
     yAxis: { title: { text: 'Value' }, labels: { style: { color: '#9aa7b5' } } },
@@ -3227,11 +3696,7 @@ function buildXAxisOptions(xSemantic, categories, chartType) {
       endOnTick: false,
       labels: labelStyle,
       events: {
-        afterSetExtremes(e) {
-          if (chartAxisSync || e.trigger === 'sync' || e.trigger === 'playback') return;
-          stopChartPlayback();
-          syncChartControlsFromAxis();
-        },
+        afterSetExtremes: onXAxisAfterSetExtremes,
       },
     };
   }
@@ -3251,11 +3716,7 @@ function buildXAxisOptions(xSemantic, categories, chartType) {
     endOnTick: false,
     labels: labelStyle,
     events: {
-      afterSetExtremes(e) {
-        if (chartAxisSync || e.trigger === 'sync' || e.trigger === 'playback') return;
-        stopChartPlayback();
-        syncChartControlsFromAxis();
-      },
+      afterSetExtremes: onXAxisAfterSetExtremes,
     },
   };
 }
@@ -3411,7 +3872,9 @@ function renderChart(series, slice, chartMeta) {
 
   chartDrillContext = {
     pointRows: Array.isArray(chartMeta?.pointRows) ? chartMeta.pointRows : null,
+    xColumn: chartMeta?.xColumn ?? chartConfig.categoryColumn ?? null,
     xSemantic: chartMeta?.xSemantic ?? null,
+    xIsRowIndex: chartMeta?.xIsRowIndex === true,
     sliceOffset,
     sliceCount,
     summary: isSummary,
@@ -3422,6 +3885,7 @@ function renderChart(series, slice, chartMeta) {
     chartType,
     seriesCount: safeSeries.length,
   };
+  chartDrillReady = true;
 
   cacheExtentsFromPayload(safeSeries);
   const granValue = Number(document.getElementById('chart-granularity')?.value ?? FULL_RANGE_SLIDER);
@@ -3477,6 +3941,21 @@ function requestSlice(offset, count = GRID_SLICE_ROWS) {
       payload.filterSplitBy = gridFilter.splitBy;
       payload.filterSplitValue = gridFilter.splitValue;
     }
+  }
+  if (gridFilter?.rangeColumn && gridFilter.rangeMin != null && gridFilter.rangeMax != null) {
+    payload.filterRangeColumn = gridFilter.rangeColumn;
+    payload.filterRangeMin = gridFilter.rangeMin;
+    payload.filterRangeMax = gridFilter.rangeMax;
+    if (gridFilter.rangeOverlayId) {
+      payload.filterRangeOverlayId = gridFilter.rangeOverlayId;
+    }
+  }
+  if (gridFilter?.sourceRows?.length) {
+    payload.filterSourceRows = gridFilter.sourceRows;
+  }
+  if (gridFilter?.highlightSourceRow != null && gridFilter.highlightSourceRow >= 0) {
+    payload.highlightSourceRow = gridFilter.highlightSourceRow;
+    gridFilter = { ...gridFilter, highlightSourceRow: null };
   }
   postControl(payload);
 }

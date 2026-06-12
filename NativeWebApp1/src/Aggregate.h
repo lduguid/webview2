@@ -48,7 +48,16 @@ struct GridRowFilter {
     std::string groupValue;
     std::string splitByColumn;
     std::string splitValue;
+    bool hasRange = false;
+    std::string rangeColumn;
+    double rangeMin = 0;
+    double rangeMax = 0;
+    int64_t highlightSourceRow = -1;
+    bool hasSourceRows = false;
+    std::vector<uint32_t> sourceRows;
 };
 
 bool RowMatchesGridFilter(const ColumnTable& table, size_t rowIndex, const GridRowFilter& filter);
-std::vector<size_t> BuildFilteredRowIndices(const ColumnTable& table, const GridRowFilter& filter);
+int FindColumnIndexFlexible(const ColumnTable& table, const std::string& name);
+std::vector<size_t> BuildFilteredRowIndices(const ColumnTable& table, const GridRowFilter& filter,
+                                            const std::vector<int64_t>* allRowIds = nullptr);

@@ -377,7 +377,12 @@ void DataCatalog::InstallOverlays(TableAsset& asset, const std::vector<std::vect
 }
 
 void DataCatalog::RebuildOverlayViews(TableAsset& asset) {
-    for (const auto& overlay : asset.overlays) {
+    for (auto& overlay : asset.overlays) {
+        for (auto& col : overlay.columns) {
+            if (col.type == OverlayColumnType::F64) {
+                col.expr = BuildOverlayF64Expr(col.physical, col.isDatetime);
+            }
+        }
         m_store.CreateOrReplaceView(overlay.viewName, BuildOverlayViewSql(asset.rawDuckdbName, overlay));
     }
 }
@@ -938,7 +943,8 @@ ColumnTable DataCatalog::GetSlice(const std::string& tableId, const std::string&
 
 ColumnTable DataCatalog::GetSliceFiltered(const std::string& tableId, const std::string& overlayId, size_t offset,
                                           size_t count, const GridRowFilter& filter,
-                                          std::vector<uint32_t>& sourceRowIndices) {
+                                          std::vector<uint32_t>& sourceRowIndices,
+                                          const std::string& filterOverlayId) {
     const TableAsset* table = FindTable(tableId);
     if (!table) {
         throw std::runtime_error("Table not found");
@@ -948,9 +954,21 @@ ColumnTable DataCatalog::GetSliceFiltered(const std::string& tableId, const std:
         throw std::runtime_error("Overlay not found");
     }
 
-    ColumnTable full = m_store.QueryFullOverlayToColumnTable(overlay->viewName, *overlay);
-    const std::vector<int64_t> allRowIds = m_store.QueryRowIds(overlay->viewName, 0, 0);
-    const std::vector<size_t> indices = BuildFilteredRowIndices(full, filter);
+    const std::string resolvedFilterOverlay =
+        filterOverlayId.empty() ? overlayId : filterOverlayId;
+    const SchemaOverlay* filterOverlay = ResolveOverlay(*table, resolvedFilterOverlay);
+    if (!filterOverlay) {
+        throw std::runtime_error("Filter overlay not found");
+    }
+
+    ColumnTable fullForFilter =
+        m_store.QueryFullOverlayToColumnTable(filterOverlay->viewName, *filterOverlay);
+    ColumnTable fullForDisplay = overlay == filterOverlay
+                                     ? fullForFilter
+                                     : m_store.QueryFullOverlayToColumnTable(overlay->viewName, *overlay);
+    const std::vector<int64_t> filterRowIds = m_store.QueryRowIds(filterOverlay->viewName, 0, 0);
+    const std::vector<size_t> indices =
+        BuildFilteredRowIndices(fullForFilter, filter, filterRowIds.empty() ? nullptr : &filterRowIds);
     sourceRowIndices.clear();
 
     ColumnTable sliceTable;
@@ -958,6 +976,7 @@ ColumnTable DataCatalog::GetSliceFiltered(const std::string& tableId, const std:
         sliceTable.AddColumn(col.logical, OverlayColumnTypeToColumnType(col.type), col.isDatetime);
     }
 
+    const std::vector<int64_t> allRowIds = m_store.QueryRowIds(overlay->viewName, 0, 0);
     const size_t end = (std::min)(offset + count, indices.size());
     for (size_t i = offset; i < end; ++i) {
         const size_t rowIndex = indices[i];
@@ -968,22 +987,22 @@ ColumnTable DataCatalog::GetSliceFiltered(const std::string& tableId, const std:
             const auto& spec = overlay->columns[col];
             switch (spec.type) {
             case OverlayColumnType::F64: {
-                const auto* values = full.F64Data(col);
+                const auto* values = fullForDisplay.F64Data(col);
                 const double v = values && rowIndex < values->size() ? (*values)[rowIndex]
                                                                        : std::numeric_limits<double>::quiet_NaN();
                 sliceTable.PushF64(col, v);
                 break;
             }
             case OverlayColumnType::I32: {
-                const auto* values = full.I32Data(col);
+                const auto* values = fullForDisplay.I32Data(col);
                 const int32_t v = values && rowIndex < values->size() ? (*values)[rowIndex] : 0;
                 sliceTable.PushI32(col, v);
                 break;
             }
             case OverlayColumnType::Utf8:
             default: {
-                const auto* offsets = full.Utf8Offsets(col);
-                const auto* bytes = full.Utf8Bytes(col);
+                const auto* offsets = fullForDisplay.Utf8Offsets(col);
+                const auto* bytes = fullForDisplay.Utf8Bytes(col);
                 std::string text;
                 if (offsets && bytes && rowIndex + 1 < offsets->size()) {
                     const size_t start = (*offsets)[rowIndex];

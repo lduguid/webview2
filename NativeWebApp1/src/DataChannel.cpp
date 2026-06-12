@@ -3,6 +3,7 @@
 #include "Aggregate.h"
 #include "AppLog.h"
 #include "ColumnarFormat.h"
+#include "DefaultOverlayBuilder.h"
 #include "Downsample.h"
 #include "SchemaOverlay.h"
 
@@ -166,6 +167,48 @@ std::wstring ReadJsonString(const std::wstring& json, const wchar_t* key) {
     return out;
 }
 
+bool ReadJsonDouble(const std::wstring& json, const wchar_t* key, double& out) {
+    const std::wstring keyToken = std::wstring(L"\"") + key + L"\"";
+    size_t pos = json.find(keyToken);
+    if (pos == std::wstring::npos) {
+        return false;
+    }
+    pos += keyToken.size();
+    while (pos < json.size() && (json[pos] == L' ' || json[pos] == L'\t' || json[pos] == L'\n' || json[pos] == L'\r')) {
+        ++pos;
+    }
+    if (pos >= json.size() || json[pos] != L':') {
+        return false;
+    }
+    ++pos;
+    while (pos < json.size() && (json[pos] == L' ' || json[pos] == L'\t' || json[pos] == L'\n' || json[pos] == L'\r')) {
+        ++pos;
+    }
+    if (pos >= json.size()) {
+        return false;
+    }
+    size_t end = pos;
+    while (end < json.size() && json[end] != L',' && json[end] != L'}' && json[end] != L']') {
+        ++end;
+    }
+    const std::wstring token = json.substr(pos, end - pos);
+    if (token.empty()) {
+        return false;
+    }
+    wchar_t* parseEnd = nullptr;
+    out = wcstod(token.c_str(), &parseEnd);
+    return parseEnd != token.c_str();
+}
+
+bool ReadJsonInt64(const std::wstring& json, const wchar_t* key, int64_t& out) {
+    double value = 0;
+    if (!ReadJsonDouble(json, key, value)) {
+        return false;
+    }
+    out = static_cast<int64_t>(value);
+    return true;
+}
+
 std::wstring ReadJsonOp(const std::wstring& json) {
     return ReadJsonString(json, L"op");
 }
@@ -280,13 +323,52 @@ std::vector<std::string> ReadJsonStringArray(const std::wstring& json, const wch
     return out;
 }
 
+std::vector<uint32_t> ReadJsonUint32Array(const std::wstring& json, const wchar_t* key) {
+    const std::wstring token = std::wstring(L"\"") + key + L"\":";
+    const size_t keyPos = json.find(token);
+    if (keyPos == std::wstring::npos) {
+        return {};
+    }
+    const size_t open = json.find(L'[', keyPos);
+    if (open == std::wstring::npos) {
+        return {};
+    }
+    const size_t close = json.find(L']', open);
+    if (close == std::wstring::npos) {
+        return {};
+    }
+
+    std::vector<uint32_t> out;
+    size_t i = open + 1;
+    while (i < close) {
+        while (i < close && (json[i] == L' ' || json[i] == L',')) {
+            ++i;
+        }
+        if (i >= close) {
+            break;
+        }
+        size_t end = i;
+        while (end < close && json[end] != L',') {
+            ++end;
+        }
+        const std::wstring item = json.substr(i, end - i);
+        wchar_t* parseEnd = nullptr;
+        const unsigned long value = wcstoul(item.c_str(), &parseEnd, 10);
+        if (parseEnd != item.c_str()) {
+            out.push_back(static_cast<uint32_t>(value));
+        }
+        i = end + 1;
+    }
+    return out;
+}
+
 void ApplyOverlayColumnEdit(OverlayColumnSpec& col, const std::string& columnType, bool isDatetime) {
     if (!columnType.empty()) {
         col.type = OverlayColumnTypeFromString(columnType);
     }
     col.isDatetime = isDatetime;
     if (col.type == OverlayColumnType::F64) {
-        col.expr = "TRY_CAST(" + EscapeSqlIdentifier(col.physical) + " AS DOUBLE)";
+        col.expr = BuildOverlayF64Expr(col.physical, col.isDatetime);
     } else if (col.type == OverlayColumnType::I32) {
         col.expr = "TRY_CAST(" + EscapeSqlIdentifier(col.physical) + " AS INTEGER)";
     } else {
@@ -700,7 +782,11 @@ const std::vector<size_t>& DataChannel::EnsureFilteredRowIndices(const ColumnTab
         return m_cachedGridFilter.groupByColumn == filter.groupByColumn &&
                m_cachedGridFilter.groupValue == filter.groupValue &&
                m_cachedGridFilter.splitByColumn == filter.splitByColumn &&
-               m_cachedGridFilter.splitValue == filter.splitValue;
+               m_cachedGridFilter.splitValue == filter.splitValue &&
+               m_cachedGridFilter.hasRange == filter.hasRange &&
+               m_cachedGridFilter.rangeColumn == filter.rangeColumn &&
+               m_cachedGridFilter.rangeMin == filter.rangeMin &&
+               m_cachedGridFilter.rangeMax == filter.rangeMax;
     };
 
     if (!m_gridFilterActive || !sameFilter()) {
@@ -742,6 +828,7 @@ std::wstring DataChannel::BuildDatasetReadyJson(const std::wstring& datasetId, c
                                                 const std::wstring& chartType,
                                                 const std::vector<uint32_t>& chartPointRows,
                                                 const std::vector<std::wstring>& pointCategories,
+                                                bool chartXIsRowIndex,
                                                 bool summary,
                                                 const std::wstring& aggLabel,
                                                 const std::wstring& chartGroupByColumn,
@@ -752,7 +839,12 @@ std::wstring DataChannel::BuildDatasetReadyJson(const std::wstring& datasetId, c
                                                 const std::wstring& filterGroupValue,
                                                 const std::wstring& filterSplitBy,
                                                 const std::wstring& filterSplitValue,
-                                                const std::vector<uint32_t>& sourceRowIndices) {
+                                                const std::vector<uint32_t>& sourceRowIndices,
+                                                const std::wstring& filterRangeColumn,
+                                                double filterRangeMin,
+                                                double filterRangeMax,
+                                                bool filterHasRange,
+                                                int64_t highlightFilteredRow) {
     std::wstringstream ss;
     ss << L"{\"op\":\"datasetReady\",\"datasetId\":\"" << EscapeJson(datasetId) << L"\""
        << L",\"purpose\":\"" << purpose << L"\""
@@ -793,6 +885,9 @@ std::wstring DataChannel::BuildDatasetReadyJson(const std::wstring& datasetId, c
         }
         if (!chartXSemantic.empty()) {
             ss << L",\"xSemantic\":\"" << chartXSemantic << L"\"";
+        }
+        if (chartXIsRowIndex) {
+            ss << L",\"xIsRowIndex\":true";
         }
         if (!chartPointRows.empty()) {
             ss << L",\"pointRows\":[";
@@ -837,7 +932,14 @@ std::wstring DataChannel::BuildDatasetReadyJson(const std::wstring& datasetId, c
             ss << L",\"splitBy\":\"" << EscapeJson(filterSplitBy) << L"\""
                << L",\"splitValue\":\"" << EscapeJson(filterSplitValue) << L"\"";
         }
+        if (filterHasRange && !filterRangeColumn.empty()) {
+            ss << L",\"rangeColumn\":\"" << EscapeJson(filterRangeColumn) << L"\""
+               << L",\"rangeMin\":" << filterRangeMin << L",\"rangeMax\":" << filterRangeMax;
+        }
         ss << L"}";
+        if (highlightFilteredRow >= 0) {
+            ss << L",\"highlightFilteredRow\":" << highlightFilteredRow;
+        }
         if (!sourceRowIndices.empty()) {
             ss << L",\"sourceRowIndices\":[";
             for (size_t i = 0; i < sourceRowIndices.size(); ++i) {
@@ -848,6 +950,8 @@ std::wstring DataChannel::BuildDatasetReadyJson(const std::wstring& datasetId, c
             }
             ss << L"]";
         }
+    } else if (purpose == L"grid" && highlightFilteredRow >= 0) {
+        ss << L",\"highlightFilteredRow\":" << highlightFilteredRow;
     }
 
     ss << L"}";
@@ -1035,9 +1139,10 @@ void DataChannel::PostChartDataset(const std::wstring& datasetId, size_t offset,
     const std::wstring chartType = chart.hasConfig && !chart.chartType.empty() ? Utf8ToWide(chart.chartType)
                                                                                : L"line";
     const uint64_t seq = ++m_sequence;
+    const bool xIsRowIndex = useRowIndexX || categoryCol < 0;
     const auto meta = BuildDatasetReadyJson(datasetId, L"chart", header.rowCount, seq, totalBytes, sliceOffset,
                                             sliceCount, header.columns, xName, yNames, xSemantic, chartType,
-                                            chartPointRows, pointCategories);
+                                            chartPointRows, pointCategories, xIsRowIndex);
     PostColumnarBuffer(slot, totalBytes, meta);
 }
 
@@ -1234,9 +1339,27 @@ void DataChannel::PostComponentsChart(const std::wstring& datasetId, size_t offs
     }
     WriteColumnarBuffer(base, totalBytes, header, blobs);
 
-    std::vector<uint32_t> chartPointRows = ds.rowIndices;
-    for (uint32_t& rowIndex : chartPointRows) {
-        rowIndex += static_cast<uint32_t>(sliceOffset);
+    const std::string resolvedOverlay = ResolveOverlayId(L"", tableId, "chart");
+    std::vector<uint32_t> chartPointRows;
+    if (m_catalog) {
+        const TableAsset* asset = m_catalog->FindTable(tableId);
+        const SchemaOverlay* overlay = asset ? m_catalog->ResolveOverlay(*asset, resolvedOverlay) : nullptr;
+        if (overlay) {
+            const std::vector<int64_t> sliceRowIds =
+                m_catalog->Store().QueryRowIds(overlay->viewName, sliceOffset, sliceCount);
+            chartPointRows.reserve(ds.rowIndices.size());
+            for (uint32_t rowIndex : ds.rowIndices) {
+                if (rowIndex < sliceRowIds.size()) {
+                    chartPointRows.push_back(static_cast<uint32_t>(sliceRowIds[rowIndex]));
+                }
+            }
+        }
+    }
+    if (chartPointRows.empty()) {
+        chartPointRows = ds.rowIndices;
+        for (uint32_t& rowIndex : chartPointRows) {
+            rowIndex += static_cast<uint32_t>(sliceOffset);
+        }
     }
 
     const std::wstring chartType = chart.hasConfig && !chart.chartType.empty() ? Utf8ToWide(chart.chartType)
@@ -1244,7 +1367,7 @@ void DataChannel::PostComponentsChart(const std::wstring& datasetId, size_t offs
     const uint64_t seq = ++m_sequence;
     const auto meta = BuildDatasetReadyJson(datasetId, L"chart", header.rowCount, seq, totalBytes, sliceOffset,
                                             sliceCount, header.columns, xName, yNames, xSemantic, chartType,
-                                            chartPointRows, {}, false, L"", L"", L"");
+                                            chartPointRows, {}, true);
     PostColumnarBuffer(slot, totalBytes, meta);
 }
 
@@ -1374,13 +1497,14 @@ void DataChannel::PostSummaryChart(const std::wstring& datasetId, const ChartReq
     const std::wstring splitByWide = chart.splitBy.empty() ? L"" : Utf8ToWide(chart.splitBy);
     const auto meta = BuildDatasetReadyJson(datasetId, L"chart", header.rowCount, seq, totalBytes, 0,
                                             table.RowCount(), header.columns, xName, yNames, L"category",
-                                            chartType, {}, pointCategories, true, Utf8ToWide(aggLabelUtf8),
+                                            chartType, {}, pointCategories, false, true, Utf8ToWide(aggLabelUtf8),
                                             Utf8ToWide(chart.groupBy), splitByWide);
     PostColumnarBuffer(slot, totalBytes, meta);
 }
 
 void DataChannel::PostGridSlice(const std::wstring& datasetId, size_t offset, size_t count,
-                                const GridRowFilter* filter, const std::wstring& overlayId) {
+                                const GridRowFilter* filter, const std::wstring& overlayId,
+                                const std::wstring& filterRangeOverlayId) {
     if (!m_catalog) {
         return;
     }
@@ -1396,23 +1520,98 @@ void DataChannel::PostGridSlice(const std::wstring& datasetId, size_t offset, si
     }
 
     const std::string resolvedOverlay = ResolveGridOverlayId(overlayId, tableId);
-    const bool useFilter = filter != nullptr && !filter->groupByColumn.empty() && !filter->groupValue.empty();
+    const bool hasGroupFilter = filter != nullptr && !filter->groupByColumn.empty() && !filter->groupValue.empty();
+    const bool hasRangeFilter = filter != nullptr && filter->hasRange && !filter->rangeColumn.empty();
+    const bool hasSourceRowsFilter = filter != nullptr && filter->hasSourceRows && !filter->sourceRows.empty();
+    const bool useFilter = hasGroupFilter || hasRangeFilter || hasSourceRowsFilter;
 
     ColumnTable sliceTable;
     size_t sliceOffset = offset;
     size_t filteredTotal = asset->rowCount;
     std::vector<uint32_t> sourceRowIndices;
+    int64_t highlightFilteredRow = -1;
 
     if (useFilter) {
-        ColumnTable full = m_catalog->GetFullTable(tableId, resolvedOverlay);
-        filteredTotal = BuildFilteredRowIndices(full, *filter).size();
+        const std::string filterEvalOverlay = hasRangeFilter && !filterRangeOverlayId.empty()
+                                                  ? ToUtf8(filterRangeOverlayId)
+                                              : hasRangeFilter
+                                                  ? ResolveOverlayId(L"", tableId, "chart")
+                                                  : resolvedOverlay;
+        ColumnTable full = m_catalog->GetFullTable(tableId, filterEvalOverlay);
+        const SchemaOverlay* filterOverlayPtr = m_catalog->ResolveOverlay(*asset, filterEvalOverlay);
+        std::vector<int64_t> evalRowIds;
+        if (filterOverlayPtr) {
+            evalRowIds = m_catalog->Store().QueryRowIds(filterOverlayPtr->viewName, 0, 0);
+        }
+        const std::vector<size_t> filteredIndices =
+            BuildFilteredRowIndices(full, *filter, evalRowIds.empty() ? nullptr : &evalRowIds);
+        filteredTotal = filteredIndices.size();
         if (filteredTotal == 0) {
             if (m_postMessage) {
-            PostChartError("Grid", "No rows match the selected filter");
+                std::ostringstream diag;
+                if (hasSourceRowsFilter) {
+                    diag << "sourceRows=" << filter->sourceRows.size();
+                }
+                if (hasRangeFilter) {
+                    diag << "column=" << filter->rangeColumn << " overlay=" << filterEvalOverlay;
+                    diag << " range=[" << filter->rangeMin << "," << filter->rangeMax << "]";
+                    const int colIdx = FindColumnIndexFlexible(full, filter->rangeColumn);
+                    if (colIdx < 0) {
+                        diag << " (column not found)";
+                    } else {
+                        double vmin = std::numeric_limits<double>::infinity();
+                        double vmax = -std::numeric_limits<double>::infinity();
+                        const auto* values = full.F64Data(static_cast<size_t>(colIdx));
+                        if (values) {
+                            for (double v : *values) {
+                                if (std::isfinite(v)) {
+                                    vmin = (std::min)(vmin, v);
+                                    vmax = (std::max)(vmax, v);
+                                }
+                            }
+                        }
+                        if (std::isfinite(vmin) && std::isfinite(vmax)) {
+                            diag << " dataRange=[" << vmin << "," << vmax << "]";
+                        }
+                    }
+                }
+                AppLog::Error("Grid", "No rows match filter: " + diag.str());
+                PostChartError("Grid", "No rows match the selected filter");
             }
             return;
         }
-        sliceTable = m_catalog->GetSliceFiltered(tableId, resolvedOverlay, offset, count, *filter, sourceRowIndices);
+
+        if (filter->highlightSourceRow >= 0) {
+            const SchemaOverlay* overlay = m_catalog->ResolveOverlay(*asset, resolvedOverlay);
+            if (overlay) {
+                const std::vector<int64_t> allRowIds =
+                    m_catalog->Store().QueryRowIds(overlay->viewName, 0, 0);
+                for (size_t i = 0; i < filteredIndices.size(); ++i) {
+                    const size_t rowIndex = filteredIndices[i];
+                    if (rowIndex < allRowIds.size() &&
+                        allRowIds[rowIndex] == filter->highlightSourceRow) {
+                        highlightFilteredRow = static_cast<int64_t>(i);
+                        break;
+                    }
+                }
+            }
+            if (highlightFilteredRow < 0) {
+                for (size_t i = 0; i < filteredIndices.size(); ++i) {
+                    if (filteredIndices[i] == static_cast<size_t>(filter->highlightSourceRow)) {
+                        highlightFilteredRow = static_cast<int64_t>(i);
+                        break;
+                    }
+                }
+            }
+            if (highlightFilteredRow < 0) {
+                AppLog::Warn("Grid",
+                             "highlightSourceRow=" + std::to_string(filter->highlightSourceRow) +
+                                 " not in filtered set (filteredTotal=" + std::to_string(filteredTotal) + ")");
+            }
+        }
+
+        sliceTable = m_catalog->GetSliceFiltered(tableId, resolvedOverlay, offset, count, *filter,
+                                                 sourceRowIndices, filterEvalOverlay);
     } else {
         InvalidateGridFilterCache();
         std::vector<int64_t> rowIds;
@@ -1420,6 +1619,32 @@ void DataChannel::PostGridSlice(const std::wstring& datasetId, size_t offset, si
         sourceRowIndices.reserve(rowIds.size());
         for (int64_t rowId : rowIds) {
             sourceRowIndices.push_back(static_cast<uint32_t>(rowId));
+        }
+
+        if (filter != nullptr && filter->highlightSourceRow >= 0) {
+            const SchemaOverlay* overlay = m_catalog->ResolveOverlay(*asset, resolvedOverlay);
+            if (overlay) {
+                const std::vector<int64_t> allRowIds =
+                    m_catalog->Store().QueryRowIds(overlay->viewName, 0, 0);
+                for (size_t i = 0; i < sourceRowIndices.size(); ++i) {
+                    if (sourceRowIndices[i] == static_cast<uint32_t>(filter->highlightSourceRow)) {
+                        highlightFilteredRow = static_cast<int64_t>(offset + i);
+                        break;
+                    }
+                }
+                if (highlightFilteredRow < 0) {
+                    for (size_t rowIndex = 0; rowIndex < allRowIds.size(); ++rowIndex) {
+                        if (allRowIds[rowIndex] == filter->highlightSourceRow) {
+                            highlightFilteredRow = static_cast<int64_t>(rowIndex);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (highlightFilteredRow < 0) {
+                AppLog::Warn("Grid",
+                             "highlightSourceRow=" + std::to_string(filter->highlightSourceRow) + " not found");
+            }
         }
     }
 
@@ -1451,11 +1676,15 @@ void DataChannel::PostGridSlice(const std::wstring& datasetId, size_t offset, si
     const std::wstring filterGroupValue = useFilter ? Utf8ToWide(filter->groupValue) : L"";
     const std::wstring filterSplitBy = useFilter ? Utf8ToWide(filter->splitByColumn) : L"";
     const std::wstring filterSplitValue = useFilter ? Utf8ToWide(filter->splitValue) : L"";
+    const std::wstring filterRangeColumn = hasRangeFilter ? Utf8ToWide(filter->rangeColumn) : L"";
+    const double filterRangeMin = hasRangeFilter ? filter->rangeMin : 0;
+    const double filterRangeMax = hasRangeFilter ? filter->rangeMax : 0;
     const auto meta = BuildDatasetReadyJson(
         datasetId, L"grid", header.rowCount, seq, totalBytes, sliceOffset,
-        static_cast<size_t>(header.rowCount), header.columns, L"", {}, L"", L"", {}, {}, false, L"", L"", L"",
+        static_cast<size_t>(header.rowCount), header.columns, L"", {}, L"", L"", {}, {}, false, false, L"", L"", L"",
         useFilter, filteredTotal, filterGroupBy, filterGroupValue, filterSplitBy, filterSplitValue,
-        sourceRowIndices);
+        sourceRowIndices, filterRangeColumn, filterRangeMin, filterRangeMax, hasRangeFilter,
+        highlightFilteredRow);
     PostColumnarBuffer(slot, totalBytes, meta);
 }
 
@@ -1563,7 +1792,36 @@ void DataChannel::OnWebMessage(const std::wstring& json) {
                 filter.splitByColumn = ToUtf8(filterSplitBy);
                 filter.splitValue = ToUtf8(filterSplitValue);
             }
-            PostGridSlice(datasetId, offset, count, &filter, overlayId);
+        }
+
+        const std::wstring filterRangeColumn = ReadJsonString(json, L"filterRangeColumn");
+        double filterRangeMin = 0;
+        double filterRangeMax = 0;
+        if (!filterRangeColumn.empty() &&
+            ReadJsonDouble(json, L"filterRangeMin", filterRangeMin) &&
+            ReadJsonDouble(json, L"filterRangeMax", filterRangeMax)) {
+            filter.hasRange = true;
+            filter.rangeColumn = ToUtf8(filterRangeColumn);
+            filter.rangeMin = filterRangeMin;
+            filter.rangeMax = filterRangeMax;
+        }
+
+        int64_t highlightSourceRow = -1;
+        if (ReadJsonInt64(json, L"highlightSourceRow", highlightSourceRow)) {
+            filter.highlightSourceRow = highlightSourceRow;
+        }
+
+        const std::vector<uint32_t> filterSourceRows = ReadJsonUint32Array(json, L"filterSourceRows");
+        if (!filterSourceRows.empty()) {
+            filter.hasSourceRows = true;
+            filter.sourceRows = filterSourceRows;
+        }
+
+        const bool hasFilter = (!filter.groupByColumn.empty() && !filter.groupValue.empty()) ||
+                               filter.hasRange || filter.hasSourceRows;
+        const std::wstring filterRangeOverlayId = ReadJsonString(json, L"filterRangeOverlayId");
+        if (hasFilter || filter.highlightSourceRow >= 0) {
+            PostGridSlice(datasetId, offset, count, &filter, overlayId, filterRangeOverlayId);
         } else {
             PostGridSlice(datasetId, offset, count, nullptr, overlayId);
         }

@@ -117,7 +117,8 @@ public:
     ColumnTable GetSlice(const std::string& tableId, const std::string& overlayId, size_t offset, size_t count,
                          std::vector<int64_t>* sourceRowIds = nullptr);
     ColumnTable GetSliceFiltered(const std::string& tableId, const std::string& overlayId, size_t offset,
-                                 size_t count, const GridRowFilter& filter, std::vector<uint32_t>& sourceRowIndices);
+                                 size_t count, const GridRowFilter& filter, std::vector<uint32_t>& sourceRowIndices,
+                                 const std::string& filterOverlayId = {});
     ColumnTable GetFullTable(const std::string& tableId, const std::string& overlayId);
 
     bool UpdateOverlayColumns(const std::string& tableId, const std::string& overlayId,

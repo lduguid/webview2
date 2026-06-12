@@ -17,3 +17,5 @@ SchemaOverlay BuildRawTextOverlay(const std::string& tableId, const std::vector<
 
 SchemaOverlay MakeOverlaySkeleton(const std::string& tableId, const std::string& suffix, OverlayContext context,
                                   const std::string& name, bool isDefault);
+
+std::string BuildOverlayF64Expr(const std::string& physical, bool isDatetime);

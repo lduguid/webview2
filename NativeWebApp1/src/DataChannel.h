@@ -55,7 +55,8 @@ public:
     void PostComponentsChart(const std::wstring& datasetId, size_t offset, size_t count,
                              const ChartRequest& chart);
     void PostGridSlice(const std::wstring& datasetId, size_t offset, size_t count,
-                       const GridRowFilter* filter = nullptr, const std::wstring& overlayId = L"");
+                       const GridRowFilter* filter = nullptr, const std::wstring& overlayId = L"",
+                       const std::wstring& filterRangeOverlayId = L"");
     void PostWriteBuffers();
 
     void OnWebMessage(const std::wstring& json);
@@ -84,6 +85,7 @@ private:
                                        const std::wstring& chartType = L"line",
                                        const std::vector<uint32_t>& chartPointRows = {},
                                        const std::vector<std::wstring>& pointCategories = {},
+                                       bool chartXIsRowIndex = false,
                                        bool summary = false,
                                        const std::wstring& aggLabel = L"",
                                        const std::wstring& chartGroupByColumn = L"",
@@ -94,7 +96,12 @@ private:
                                        const std::wstring& filterGroupValue = L"",
                                        const std::wstring& filterSplitBy = L"",
                                        const std::wstring& filterSplitValue = L"",
-                                       const std::vector<uint32_t>& sourceRowIndices = {});
+                                       const std::vector<uint32_t>& sourceRowIndices = {},
+                                       const std::wstring& filterRangeColumn = L"",
+                                       double filterRangeMin = 0,
+                                       double filterRangeMax = 0,
+                                       bool filterHasRange = false,
+                                       int64_t highlightFilteredRow = -1);
 
     std::wstring BuildDatasetInfoJson(const std::wstring& datasetId, const std::wstring& overlayId) const;
 

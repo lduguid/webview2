@@ -1,11 +1,13 @@
 #include "Aggregate.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <limits>
 #include <numeric>
+#include <unordered_set>
 #include <unordered_map>
 
 namespace {
@@ -333,34 +335,153 @@ bool CellMatchesFilterValue(const ColumnTable& table, int columnIndex, size_t ro
     return NormalizeCategoryKey(ReadCellAsString(table, columnIndex, rowIndex)) == expected;
 }
 
+bool TryParseDoubleText(const std::string& text, double& out) {
+    if (text.empty()) {
+        return false;
+    }
+    try {
+        size_t consumed = 0;
+        out = std::stod(text, &consumed);
+        while (consumed < text.size() && std::isspace(static_cast<unsigned char>(text[consumed]))) {
+            ++consumed;
+        }
+        return consumed == text.size();
+    } catch (...) {
+        return false;
+    }
+}
+
+double ReadCellAsDouble(const ColumnTable& table, int columnIndex, size_t rowIndex) {
+    const auto& meta = table.ColumnMetaAt(static_cast<size_t>(columnIndex));
+    switch (meta.type) {
+    case ColumnType::F64: {
+        const auto* values = table.F64Data(static_cast<size_t>(columnIndex));
+        return values && rowIndex < values->size() ? (*values)[rowIndex]
+                                                   : std::numeric_limits<double>::quiet_NaN();
+    }
+    case ColumnType::I32: {
+        const auto* values = table.I32Data(static_cast<size_t>(columnIndex));
+        return values && rowIndex < values->size() ? static_cast<double>((*values)[rowIndex])
+                                                   : std::numeric_limits<double>::quiet_NaN();
+    }
+    case ColumnType::Utf8: {
+        const std::string text = ReadCellAsString(table, columnIndex, rowIndex);
+        double value = 0;
+        if (!TryParseDoubleText(text, value)) {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+        if (meta.isDatetime && value >= 20000.0 && value <= 60000.0) {
+            return (value - 25569.0) * 86400000.0;
+        }
+        return value;
+    }
+    default:
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+}
+
 } // namespace
 
+int FindColumnIndexFlexible(const ColumnTable& table, const std::string& name) {
+    const int exact = table.FindColumnIndexByName(name);
+    if (exact >= 0) {
+        return exact;
+    }
+    for (size_t i = 0; i < table.ColumnCount(); ++i) {
+        const std::string& candidate = table.ColumnMetaAt(i).name;
+        if (candidate.size() != name.size()) {
+            continue;
+        }
+        bool same = true;
+        for (size_t c = 0; c < name.size(); ++c) {
+            if (std::tolower(static_cast<unsigned char>(candidate[c])) !=
+                std::tolower(static_cast<unsigned char>(name[c]))) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 bool RowMatchesGridFilter(const ColumnTable& table, size_t rowIndex, const GridRowFilter& filter) {
-    if (filter.groupByColumn.empty()) {
+    const bool hasGroup = !filter.groupByColumn.empty() && !filter.groupValue.empty();
+    const bool hasRange = filter.hasRange && !filter.rangeColumn.empty();
+
+    if (hasGroup) {
+        const int groupCol = table.FindColumnIndexByName(filter.groupByColumn);
+        if (groupCol < 0) {
+            return false;
+        }
+        if (!CellMatchesFilterValue(table, groupCol, rowIndex, filter.groupValue)) {
+            return false;
+        }
+        if (!filter.splitByColumn.empty() && !filter.splitValue.empty()) {
+            const int splitCol = table.FindColumnIndexByName(filter.splitByColumn);
+            if (splitCol < 0) {
+                return false;
+            }
+            if (!CellMatchesFilterValue(table, splitCol, rowIndex, filter.splitValue)) {
+                return false;
+            }
+        }
+    }
+
+    if (hasRange) {
+        const int rangeCol = FindColumnIndexFlexible(table, filter.rangeColumn);
+        if (rangeCol < 0) {
+            return false;
+        }
+        const auto& rangeMeta = table.ColumnMetaAt(static_cast<size_t>(rangeCol));
+        const double value = ReadCellAsDouble(table, rangeCol, rowIndex);
+        const double span = filter.rangeMax - filter.rangeMin;
+        const double absMax = (std::max)(std::abs(filter.rangeMin), std::abs(filter.rangeMax));
+        const double epsilon = span > 0
+                                   ? (std::max)(span * 1e-6, std::numeric_limits<double>::epsilon() * absMax)
+                                   : 0.0;
+        const double pad = rangeMeta.isDatetime ? (std::max)(epsilon, 1.0) : epsilon;
+        if (!std::isfinite(value) || value + pad < filter.rangeMin || value - pad > filter.rangeMax) {
+            return false;
+        }
+    }
+
+    if (!hasGroup && !hasRange) {
         return true;
-    }
-    const int groupCol = table.FindColumnIndexByName(filter.groupByColumn);
-    if (groupCol < 0) {
-        return false;
-    }
-    if (!CellMatchesFilterValue(table, groupCol, rowIndex, filter.groupValue)) {
-        return false;
-    }
-    if (!filter.splitByColumn.empty() && !filter.splitValue.empty()) {
-        const int splitCol = table.FindColumnIndexByName(filter.splitByColumn);
-        if (splitCol < 0) {
-            return false;
-        }
-        if (!CellMatchesFilterValue(table, splitCol, rowIndex, filter.splitValue)) {
-            return false;
-        }
     }
     return true;
 }
 
-std::vector<size_t> BuildFilteredRowIndices(const ColumnTable& table, const GridRowFilter& filter) {
+std::vector<size_t> BuildFilteredRowIndices(const ColumnTable& table, const GridRowFilter& filter,
+                                            const std::vector<int64_t>* allRowIds) {
     std::vector<size_t> indices;
-    if (filter.groupByColumn.empty() || filter.groupValue.empty()) {
+    const bool hasGroup = !filter.groupByColumn.empty() && !filter.groupValue.empty();
+    const bool hasRange = filter.hasRange && !filter.rangeColumn.empty();
+    const bool hasSourceRows = filter.hasSourceRows && !filter.sourceRows.empty();
+
+    std::unordered_set<uint32_t> sourceRowSet;
+    if (hasSourceRows) {
+        for (uint32_t rowId : filter.sourceRows) {
+            sourceRowSet.insert(rowId);
+        }
+    }
+
+    const auto matchesSourceRow = [&](size_t rowIndex) {
+        if (!hasSourceRows) {
+            return true;
+        }
+        if (sourceRowSet.count(static_cast<uint32_t>(rowIndex)) > 0) {
+            return true;
+        }
+        if (allRowIds && rowIndex < allRowIds->size()) {
+            return sourceRowSet.count(static_cast<uint32_t>((*allRowIds)[rowIndex])) > 0;
+        }
+        return false;
+    };
+
+    if (!hasGroup && !hasRange && !hasSourceRows) {
         indices.reserve(table.RowCount());
         for (size_t i = 0; i < table.RowCount(); ++i) {
             indices.push_back(i);
@@ -370,6 +491,9 @@ std::vector<size_t> BuildFilteredRowIndices(const ColumnTable& table, const Grid
 
     indices.reserve(table.RowCount() / 4 + 1);
     for (size_t i = 0; i < table.RowCount(); ++i) {
+        if (!matchesSourceRow(i)) {
+            continue;
+        }
         if (RowMatchesGridFilter(table, i, filter)) {
             indices.push_back(i);
         }
